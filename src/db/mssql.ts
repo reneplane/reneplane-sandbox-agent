@@ -354,7 +354,7 @@ export class DockerMssql extends SqlServerBase implements DatabaseProvider {
 }
 
 /** The same image the grader uses, so a template that loads here loads there */
-export const MSSQL_IMAGE = 'mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04';
+export const MSSQL_IMAGE = 'mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04';
 
 export function newLeasePassword(): string {
   return `Rp1!${randomToken(24)}`;
