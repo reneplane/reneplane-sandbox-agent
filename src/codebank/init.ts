@@ -26,13 +26,18 @@ export function availableTemplates(): string[] {
   return existsSync(stacks) ? readdirSync(stacks, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort() : [];
 }
 
+/** The codebank's id from its product name: "Fin Track" → "fin-track" (the repository is codebank-<id>) */
+export function codebankId(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+}
+
 export function initCodebank(target: string, name: string, stacks: string[]): void {
   if (existsSync(target) && readdirSync(target).length) throw new Error(`${target} isn't empty`);
   const templates = templatesDir();
   const known = availableTemplates();
   const unknown = stacks.filter((stack) => !known.includes(stack));
   if (unknown.length) throw new Error(`No template for ${unknown.join(', ')}. Templates: ${known.join(', ')}`);
-  const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const id = codebankId(name);
 
   mkdirSync(target, { recursive: true });
   cpSync(join(templates, 'codebank'), target, { recursive: true });

@@ -10,7 +10,7 @@ Learners get the starter; `main` is the reference.
 
 Codebanks live in the `reneplane` GitHub organisation, named `codebank-<id>`. Locally they sit in `C:deveneplanecodebanks`. `reneplane-local codebank check` enforces everything on this page.
 
-**Starting one.** `reneplane-local codebank init <dir> --name <Name> --stack <id>…` copies the Notes template (`templates/` in this repository): a tiny notes list with pinning, on each stack you pick, and an example problem (NOTE-1). It passes `codebank check --full` from its first commit (CI proves it on every change to the templates). Replace Notes with your product and keep the structure. Stacks with templates: `node-postgres`, `python-postgres`, `java-mysql`, `dotnet-sqlserver`; others follow [ADDING-A-STACK.md](ADDING-A-STACK.md).
+**Starting one.** Run `reneplane-local codebank new` and answer its questions: the product's name, the folder, the frontend, and one or more backend + database pairs (only combinations in `src/codebank/stacks.ts`; `reneplane-local codebank stacks` lists them). It copies the Notes template (`templates/` in this repository): a tiny notes list with pinning, on each stack you pick, and an example problem (NOTE-1). Then it makes the first commit, offers to run the full check, and offers to create the private GitHub repository. The template passes `codebank check` from its first commit (CI proves it on every change to the templates). Replace Notes with your product and keep the structure. Every question has a flag for unattended runs (`--name`, `--stack`, `--check`, `--github`, `--yes`); `codebank init` is the bare template copy without git, check or GitHub. Stacks with templates: `node-postgres`, `python-postgres`, `java-mysql`, `dotnet-sqlserver`; others follow [ADDING-A-STACK.md](ADDING-A-STACK.md), then get an entry in `src/codebank/stacks.ts`.
 
 ## Layout
 
@@ -156,7 +156,9 @@ The grader runs them when a release is compiled: the starter must fail and the r
 ## Commands
 
 ```sh
-reneplane-local codebank init my-product --name "My Product" --stack node-postgres --stack python-postgres   # then git init, commit
+reneplane-local codebank new                     # menus: stacks, template, first commit, check, GitHub repository
+reneplane-local codebank new my-product --name "My Product" --stack node-postgres,python-postgres --check --no-github   # the same, unattended
+reneplane-local codebank stacks                  # the stacks a codebank can use
 reneplane-local codebank check --quick          # structure only (seconds)
 reneplane-local codebank check                  # + every stack boots, + every problem's starter and reference
 reneplane-local codebank check --stack java-mysql --problem SHOP-142 --keep   # one pair, keep the work folder

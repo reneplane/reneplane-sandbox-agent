@@ -51,10 +51,15 @@ Add `templates/stacks/<stack-id>.json` with the codebank.yaml entry for it, and 
 - If the stack's debugger speaks DAP, add an adapter starter in `src/debug/adapters.ts`.
 - Otherwise add a bridge, as `src/debug/java.ts` does for JDWP.
 
+## 5. The list of stacks
+
+Add the stack to `STACKS` in `src/codebank/stacks.ts` (and its backend, database or frontend if it is new), with `status: 'available'`. `codebank new` offers it from then on, and `codebank stacks` lists it. `test/codebank-new.test.ts` fails if a template has no entry, or an available entry has no template.
+
 ## Checklist
 
 - [ ] The pack installs and is reported with its size, on all platforms that have builds
 - [ ] `codebank init --stack <id>` + `codebank check` passes on Windows and Linux
 - [ ] The compiled grader bundle passes with the reference and fails with an empty patch: `node grade/run.mjs --local --bundle …`
 - [ ] F5 stops at a breakpoint in the backend (agent `scripts/dev-debug.ts`)
+- [ ] `reneplane-local codebank new` offers it, and `codebank stacks` lists it
 - [ ] The web app knows the stack's label and icon (`src/mocks/fixtures/stacks.ts`)
