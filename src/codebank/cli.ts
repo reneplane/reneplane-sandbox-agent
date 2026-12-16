@@ -5,7 +5,10 @@ import { compileRelease, scratch } from './compile.js';
 import { gitFor } from './repo.js';
 import { loadCodebank } from './spec.js';
 import { initCodebank, newProblem } from './init.js';
+import { newCodebank, terminalPrompter } from './new.js';
+import { frontendLabel, stackLabel, STACKS } from './stacks.js';
 import { sendReport, uploadRelease, type EngineTarget } from './upload.js';
+import { runFile } from '../util/process.js';
 
 /**
  * reneplane-local codebank <command>     (run inside a codebank checkout, or pass --dir)
@@ -15,8 +18,13 @@ import { sendReport, uploadRelease, type EngineTarget } from './upload.js';
  *   compile --out <dir> [--release v2026.11.1] [--stack s,…] [--problem ID,…] [--keep] [--upload <engine>]
  *                       build the starter and grader bundles and release.json (and send them to the engine)
  *   upload --out <dir> --engine <url>     send a compiled release (CI: GitHub OIDC; locally: --dev-token)
+ *   new [<dir>] [--name <Name>] [--frontend react] [--stack <id>,…] [--check|--no-check] [--github|--no-github]
+ *       [--org reneplane] [--yes]
+ *                       a new codebank with menus: stacks, the template, the first commit, the check,
+ *                       the GitHub repository (src/codebank/new.ts); flags answer the questions
+ *   stacks              the stacks a codebank can use (src/codebank/stacks.ts)
  *   init <dir> --name <Name> --stack <id> [--stack <id>…]
- *                       start a new codebank from the templates
+ *                       only the template copy, no git, check or GitHub
  *
  * reneplane-local problem new <ID> --from-commit <sha> [--dir <codebank>]
  *                       write problems/<ID>/problem.yaml for a commit carrying the problem's trailer
@@ -50,30 +58,85 @@ function printResult(result: CheckResult): void {
   }
 }
 
+/** The first argument that is neither a flag nor a flag's value */
+function positional(args: string[]): string | undefined {
+  return args.find((arg, index) => !arg.startsWith('--') && !(args[index - 1]?.startsWith('--') && VALUED.has(args[index - 1]!)));
+}
+
+/** Flags that take a value (the rest are switches like --quick or --yes) */
+const VALUED = new Set(['--dir', '--name', '--stack', '--problem', '--json', '--report', '--out', '--release', '--upload', '--engine', '--audience', '--dev-token', '--frontend', '--org']);
+
+const unanswerable = (): never => {
+  throw new Error('codebank new has a question it can only ask in a terminal; pass the answer as a flag');
+};
+
+/** `codebank check`: prints each result and the verdict; true when Reneplane-ready */
+async function runCheck(dir: string, rest: string[]): Promise<boolean> {
+  const report = await checkCodebank({
+    root: dir,
+    level: rest.includes('--quick') ? 'quick' : 'full',
+    stacks: list(rest, 'stack'),
+    problems: list(rest, 'problem'),
+    gitFor,
+    keep: rest.includes('--keep'),
+    onResult: printResult,
+    onProgress: (line) => console.log(`  … ${line}`),
+  });
+  const json = option(rest, 'json');
+  if (json) writeFileSync(json, `${JSON.stringify(report, null, 2)}\n`);
+  console.log(`\n${report.summary} (${Math.round(report.durationMs / 1000)} s)`);
+  const engine = engineTarget(rest, 'report');
+  if (engine && report.codebank !== 'unknown') {
+    const sent = await sendReport(engine, report, loadCodebank(dir).spec.name);
+    console.log(`Reported to ${engine.url}: codebank ${sent.codebank} is ${sent.status}${sent.status === 'detected' ? ' (an admin connects it in the admin portal)' : ''}`);
+  }
+  return report.ok;
+}
+
 export async function codebankCommand(args: string[]): Promise<number> {
   const [command, ...rest] = args;
   const dir = resolve(option(rest, 'dir') ?? process.cwd());
   switch (command) {
-    case 'check': {
-      const report = await checkCodebank({
-        root: dir,
-        level: rest.includes('--quick') ? 'quick' : 'full',
-        stacks: list(rest, 'stack'),
-        problems: list(rest, 'problem'),
-        gitFor,
-        keep: rest.includes('--keep'),
-        onResult: printResult,
-        onProgress: (line) => console.log(`  … ${line}`),
-      });
-      const json = option(rest, 'json');
-      if (json) writeFileSync(json, `${JSON.stringify(report, null, 2)}\n`);
-      console.log(`\n${report.summary} (${Math.round(report.durationMs / 1000)} s)`);
-      const engine = engineTarget(rest, 'report');
-      if (engine && report.codebank !== 'unknown') {
-        const sent = await sendReport(engine, report, loadCodebank(dir).spec.name);
-        console.log(`Reported to ${engine.url}: codebank ${sent.codebank} is ${sent.status}${sent.status === 'detected' ? ' (an admin connects it in the admin portal)' : ''}`);
+    case 'check':
+      return (await runCheck(dir, rest)) ? 0 : 1;
+    case 'new': {
+      const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+      const prompter = interactive ? await terminalPrompter() : null;
+      try {
+        await newCodebank(
+          {
+            dir: positional(rest),
+            name: option(rest, 'name'),
+            frontend: option(rest, 'frontend'),
+            stacks: list(rest, 'stack'),
+            check: rest.includes('--check') ? true : rest.includes('--no-check') ? false : undefined,
+            github: rest.includes('--github') ? true : rest.includes('--no-github') ? false : undefined,
+            org: option(rest, 'org'),
+            yes: rest.includes('--yes'),
+            interactive,
+            cwd: process.cwd(),
+          },
+          prompter ?? { say: (line = '') => console.log(line), ask: unanswerable, choose: unanswerable, confirm: unanswerable },
+          {
+            run: async (file, args, cwd) => {
+              const result = await runFile(file, args, { cwd });
+              return result.code === -1 && /ENOENT/.test(result.stderr) ? null : { ...result, code: result.code ?? 1 };
+            },
+            check: (target) => runCheck(target, []),
+          },
+        );
+      } finally {
+        prompter?.close();
       }
-      return report.ok ? 0 : 1;
+      return 0;
+    }
+    case 'stacks': {
+      console.log('Stacks a codebank can use (reneplane-local codebank new offers these):\n');
+      for (const stack of STACKS.filter((candidate) => candidate.status === 'available')) {
+        console.log(`  ${stack.id.padEnd(18)} ${frontendLabel(stack.frontend)} · ${stackLabel(stack)}`);
+      }
+      console.log('\nAdding one: docs/ADDING-A-STACK.md in reneplane-sandbox-agent');
+      return 0;
     }
     case 'compile': {
       const out = option(rest, 'out');
@@ -108,16 +171,17 @@ export async function codebankCommand(args: string[]): Promise<number> {
       return 0;
     }
     case 'init': {
-      const target = rest.find((arg, index) => !arg.startsWith('--') && !rest[index - 1]?.startsWith('--'));
+      const target = positional(rest);
       const name = option(rest, 'name');
       const stacks = list(rest, 'stack');
       if (!target || !name || !stacks) throw new Error('Usage: reneplane-local codebank init <dir> --name <Name> --stack <id> [--stack <id>…]');
       initCodebank(resolve(target), name, stacks);
-      console.log(`Created ${resolve(target)}. Next: cd into it, git init, commit, then reneplane-local codebank check`);
+      console.log(`Created ${resolve(target)}. Next: cd into it, git init -b main, commit, then reneplane-local codebank check`);
+      console.log('(reneplane-local codebank new does all of that for you, with menus)');
       return 0;
     }
     default:
-      console.error('Usage: reneplane-local codebank check|compile|init (see reneplane-local codebank help)');
+      console.error('Usage: reneplane-local codebank new|check|compile|upload|init|stacks (see src/codebank/cli.ts)');
       return 2;
   }
 }

@@ -1,6 +1,6 @@
 # A Reneplane codebank
 
-This repository holds a product, on one or more stacks, and the problems learners solve in it on Reneplane Workspace. It started from the Notes template (`reneplane-local codebank init`): a tiny notes list with pinning, and one example problem, NOTE-1. Replace Notes with your product, keep the structure.
+This repository holds a product, on one or more stacks, and the problems learners solve in it on Reneplane Workspace. It started from the Notes template (`reneplane-local codebank new`): a tiny notes list with pinning, and one example problem, NOTE-1. Replace Notes with your product, keep the structure.
 
 ```
 codebank.yaml             the codebank: its stacks, the shared frontend, the seed data
@@ -14,9 +14,12 @@ problems/<ID>/            a problem: problem.yaml, the ticket (brief.md), hidden
 ## Working on it
 
 ```sh
-reneplane-local codebank check            # structure: seconds
-reneplane-local codebank check --full     # boots every stack, runs every problem (needs Docker for SQL Server)
+reneplane-local codebank check --quick    # structure only: seconds
+reneplane-local codebank check            # everything: boots every stack, runs every problem (SQL Server needs Docker)
+reneplane-local codebank check --stack python-postgres --problem NOTE-1   # one problem on one stack
 ```
+
+`check` ends with `Reneplane-ready` or `Not ready`, and shows the step, command and last output of anything that failed.
 
 Everything `check` asks for is in `docs/CODEBANK.md` of [reneplane-sandbox-agent](https://github.com/reneplane/reneplane-sandbox-agent): the pinned runtime, the lockfile, migrations, configuration only from the environment, `GET /api/health`, and JUnit or TRX test output.
 
