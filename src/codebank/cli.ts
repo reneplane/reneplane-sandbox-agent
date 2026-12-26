@@ -1,11 +1,13 @@
 import { writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { relative, resolve } from 'node:path';
 import { checkCodebank, type CheckResult } from './check.js';
 import { compileRelease, scratch } from './compile.js';
+import { writeDevSeeds } from './devseed.js';
 import { gitFor } from './repo.js';
 import { loadCodebank } from './spec.js';
 import { initCodebank, newProblem } from './init.js';
-import { newCodebank, terminalPrompter } from './new.js';
+import { newCodebank, terminalPrompter, type Prompter } from './new.js';
+import { currentBranch, openCodebank } from './tickets.js';
 import { frontendLabel, stackLabel, STACKS } from './stacks.js';
 import { sendReport, uploadRelease, type EngineTarget } from './upload.js';
 import { runFile } from '../util/process.js';
@@ -13,8 +15,11 @@ import { runFile } from '../util/process.js';
 /**
  * reneplane-local codebank <command>     (run inside a codebank checkout, or pass --dir)
  *
- *   check [--quick] [--stack s,…] [--problem ID,…] [--json report.json] [--keep] [--report <engine>]
- *                       is this repository fit to connect to the workspace?
+ *   check [--quick] [--stack s,…] [--problem ID,…] [--json report.json] [--keep] [--report <engine>] [--yes]
+ *         [--grader <reneplane-grader>]
+ *                       is this repository fit to connect to the workspace? (--yes: write what the
+ *                       branch names and fixes say into problem.yaml without asking; --grader or
+ *                       RENEPLANE_GRADER: also run the hidden tests with the grader's runner, in Docker)
  *   compile --out <dir> [--release v2026.11.1] [--stack s,…] [--problem ID,…] [--keep] [--upload <engine>]
  *                       build the starter and grader bundles and release.json (and send them to the engine)
  *   upload --out <dir> --engine <url>     send a compiled release (CI: GitHub OIDC; locally: --dev-token)
@@ -22,12 +27,15 @@ import { runFile } from '../util/process.js';
  *       [--org reneplane] [--yes]
  *                       a new codebank with menus: stacks, the template, the first commit, the check,
  *                       the GitHub repository (src/codebank/new.ts); flags answer the questions
+ *   seed [--stack s,…]  write each stack's generated seed (stacks/<stack>/db/seed.sql) into the working
+ *                       tree, for running the codebank's own files (Docker, tests); not committed
+ *                       (src/codebank/devseed.ts)
  *   stacks              the stacks a codebank can use (src/codebank/stacks.ts)
  *   init <dir> --name <Name> --stack <id> [--stack <id>…]
  *                       only the template copy, no git, check or GitHub
  *
- * reneplane-local problem new <ID> --from-commit <sha> [--dir <codebank>]
- *                       write problems/<ID>/problem.yaml for a commit carrying the problem's trailer
+ * reneplane-local problem new [<ID>] [--title "…"] [--difficulty beginner|intermediate|advanced] [--dir <codebank>]
+ *                       on a ticket branch (feature/LIB-1, bug/LIB-2, hotfix/LIB-7): start problems/<ID>/
  */
 
 function option(args: string[], name: string): string | undefined {
@@ -64,7 +72,7 @@ function positional(args: string[]): string | undefined {
 }
 
 /** Flags that take a value (the rest are switches like --quick or --yes) */
-const VALUED = new Set(['--dir', '--name', '--stack', '--problem', '--json', '--report', '--out', '--release', '--upload', '--engine', '--audience', '--dev-token', '--frontend', '--org']);
+const VALUED = new Set(['--dir', '--name', '--stack', '--problem', '--json', '--report', '--out', '--release', '--upload', '--engine', '--audience', '--dev-token', '--frontend', '--org', '--title', '--difficulty', '--grader']);
 
 const unanswerable = (): never => {
   throw new Error('codebank new has a question it can only ask in a terminal; pass the answer as a flag');
@@ -72,6 +80,11 @@ const unanswerable = (): never => {
 
 /** `codebank check`: prints each result and the verdict; true when Reneplane-ready */
 async function runCheck(dir: string, rest: string[]): Promise<boolean> {
+  // The terminal is opened only if the check has a question (codebank new may hold it already)
+  const terminal: { prompter?: Prompter & { close(): void } } = {};
+  const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  const graderDir = option(rest, 'grader') ?? process.env.RENEPLANE_GRADER;
+  const confirm = rest.includes('--yes') ? async () => true : interactive ? async (question: string) => (terminal.prompter ??= await terminalPrompter()).confirm(question, true) : undefined;
   const report = await checkCodebank({
     root: dir,
     level: rest.includes('--quick') ? 'quick' : 'full',
@@ -79,15 +92,19 @@ async function runCheck(dir: string, rest: string[]): Promise<boolean> {
     problems: list(rest, 'problem'),
     gitFor,
     keep: rest.includes('--keep'),
+    confirm,
+    grader: graderDir ? resolve(graderDir) : undefined,
     onResult: printResult,
     onProgress: (line) => console.log(`  … ${line}`),
-  });
+  }).finally(() => terminal.prompter?.close());
   const json = option(rest, 'json');
   if (json) writeFileSync(json, `${JSON.stringify(report, null, 2)}\n`);
   console.log(`\n${report.summary} (${Math.round(report.durationMs / 1000)} s)`);
   const engine = engineTarget(rest, 'report');
   if (engine && report.codebank !== 'unknown') {
-    const sent = await sendReport(engine, report, loadCodebank(dir).spec.name);
+    // The branch matters to a local engine only (CI's token says which ref it is)
+    const branch = await currentBranch(await gitFor(dir));
+    const sent = await sendReport(engine, report, loadCodebank(dir).spec.name, branch ? `refs/heads/${branch}` : undefined);
     console.log(`Reported to ${engine.url}: codebank ${sent.codebank} is ${sent.status}${sent.status === 'detected' ? ' (an admin connects it in the admin portal)' : ''}`);
   }
   return report.ok;
@@ -130,6 +147,18 @@ export async function codebankCommand(args: string[]): Promise<number> {
       }
       return 0;
     }
+    case 'seed': {
+      const codebank = loadCodebank(dir);
+      const made = await writeDevSeeds(codebank, await gitFor(dir), list(rest, 'stack'));
+      for (const seed of made.seeds) {
+        console.log(`${relative(dir, seed.file)}: generated from ${codebank.spec.seed}`);
+        if (seed.after) console.log(`    the seed comes after: ${seed.after.join(', ') || 'no migration (before every one)'}`);
+        if (seed.learners.length) console.log(`    then ${made.ticket}'s own migrations (its fix commits add them): ${seed.learners.join(', ')}`);
+      }
+      if (!made.seeds.length) console.log('No stack has a seed file (codebank.yaml stacks.<stack>.seed)');
+      console.log(`\nOn ${made.branch ?? 'a detached HEAD'}. Run it again after switching branches or editing ${codebank.spec.seed}; the file is not committed.`);
+      return 0;
+    }
     case 'stacks': {
       console.log('Stacks a codebank can use (reneplane-local codebank new offers these):\n');
       for (const stack of STACKS.filter((candidate) => candidate.status === 'available')) {
@@ -141,11 +170,11 @@ export async function codebankCommand(args: string[]): Promise<number> {
     case 'compile': {
       const out = option(rest, 'out');
       if (!out) throw new Error('compile needs --out <dir>');
-      const codebank = loadCodebank(dir);
       const git = await gitFor(dir);
       const work = scratch('reneplane-compile-');
+      const { codebank, base, tickets } = await openCodebank(dir, git, work);
       const release = await compileRelease(
-        { codebank, git, gitFor, work, onProgress: (line) => console.log(`  … ${line}`) },
+        { codebank, git, gitFor, work, base, tickets, onProgress: (line) => console.log(`  … ${line}`) },
         resolve(out),
         { release: option(rest, 'release') ?? 'dev', problems: list(rest, 'problem'), stacks: list(rest, 'stack') },
       );
@@ -181,20 +210,32 @@ export async function codebankCommand(args: string[]): Promise<number> {
       return 0;
     }
     default:
-      console.error('Usage: reneplane-local codebank new|check|compile|upload|init|stacks (see src/codebank/cli.ts)');
+      console.error('Usage: reneplane-local codebank new|check|compile|upload|seed|init|stacks (see src/codebank/cli.ts)');
       return 2;
   }
 }
 
 export async function problemCommand(args: string[]): Promise<number> {
-  const [command, id, ...rest] = args;
-  if (command !== 'new' || !id) {
-    console.error('Usage: reneplane-local problem new <ID> --from-commit <sha> [--dir <codebank>]');
+  const [command, ...rest] = args;
+  if (command !== 'new') {
+    console.error('Usage: reneplane-local problem new [<ID>] [--title "…"] [--difficulty beginner|intermediate|advanced] [--dir <codebank>]   (on a ticket branch)');
     return 2;
   }
-  const sha = option(rest, 'from-commit');
-  if (!sha) throw new Error('problem new needs --from-commit <sha>');
-  const file = await newProblem(resolve(option(rest, 'dir') ?? process.cwd()), id, sha);
-  console.log(`Wrote ${file}. Fill in the title, brief, allow lists and hidden suite, then run reneplane-local codebank check.`);
+  if (rest.includes('--from-commit')) {
+    throw new Error('--from-commit is gone: a ticket lives on its own branch now. Switch to it (git switch -c hotfix/<ID> main) and run reneplane-local problem new there');
+  }
+  const title = option(rest, 'title');
+  const difficulty = option(rest, 'difficulty');
+  const prompter = process.stdin.isTTY && process.stdout.isTTY && (!title || !difficulty) ? await terminalPrompter() : null;
+  try {
+    const made = await newProblem({ root: resolve(option(rest, 'dir') ?? process.cwd()), id: positional(rest), title, difficulty }, prompter);
+    console.log(`Wrote problems/${made.id}/ (problem.yaml, brief.md, hidden/behaviours.mjs) on ${made.branch}.`);
+    console.log('Next: fill in the brief and the hidden checks, write the visible tests, then commit them together:');
+    console.log(`  git add problems/${made.id} <your visible tests>`);
+    console.log(`  git commit -m "${made.id}: visible tests" --trailer "Reneplane-Tests: ${made.id}"`);
+    console.log(`Then the fix, with --trailer "Reneplane-Problem: ${made.id}", and reneplane-local codebank check.`);
+  } finally {
+    prompter?.close();
+  }
   return 0;
 }

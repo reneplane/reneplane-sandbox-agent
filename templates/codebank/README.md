@@ -23,14 +23,19 @@ reneplane-local codebank check --stack python-postgres --problem NOTE-1   # one 
 
 Everything `check` asks for is in `docs/CODEBANK.md` of [reneplane-sandbox-agent](https://github.com/reneplane/reneplane-sandbox-agent): the pinned runtime, the lockfile, migrations, configuration only from the environment, `GET /api/health`, and JUnit or TRX test output.
 
-## Adding a problem
+## Adding a ticket
 
-1. On `main`, the product works and the visible tests that will catch the bug pass.
-2. One squashed commit introduces the fix (or the feature), with the trailers `Reneplane-Problem: <ID>` and `Reneplane-Type: bug|feature|hotfix` in its last paragraph. The starter learners get is `main` with that commit taken back.
-3. `reneplane-local problem new <ID> --from-commit <sha>` writes `problems/<ID>/problem.yaml`. Add the ticket and the hidden checks.
-4. Open a pull request: CI runs the full check on the stacks it touches.
+Each ticket lives on its own branch, `<type>/<ID>` (`feature/LIB-1`, `bug/LIB-2`, `hotfix/LIB-7`), and is never merged into `main`.
 
-NOTE-1 uses `problems/NOTE-1/<stack>/break.patch` instead of a commit, because that bug never existed in this history. Delete NOTE-1 once you have a problem of your own.
+1. On `main`, the product works and its visible tests pass. Start the branch from it: `git switch -c hotfix/LIB-7 main`.
+2. A bug or hotfix first puts the bug in, in a commit with no trailer.
+3. `reneplane-local problem new` writes `problems/<ID>/` from the branch's name. Fill in the brief and the hidden checks, write the visible tests that should fail, and commit them with `--trailer "Reneplane-Tests: <ID>"`.
+4. Commit the fix with `--trailer "Reneplane-Problem: <ID>"`. Learners start from `main` + the branch without the fix.
+5. Push the branch: CI runs the full check of that ticket.
+
+To build on a finished ticket, branch from it or merge it in; `check` finds the dependency from its trailers.
+
+NOTE-1 lives on `main` and uses `problems/NOTE-1/<stack>/break.patch`, because that bug never existed in this history. Delete NOTE-1 once you have a ticket of your own.
 
 ## Releasing
 

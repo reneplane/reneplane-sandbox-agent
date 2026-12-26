@@ -13,6 +13,14 @@ inputs:
     description: "Comma-separated stack ids to boot (empty: all)"
     required: false
     default: ""
+  problems:
+    description: "Comma-separated problem ids to check (empty: all); a ticket branch's push checks its own"
+    required: false
+    default: ""
+  report:
+    description: "Send the check's report to the engine (the codebank workflow: true for main, v* tags and ticket branches; false for pull requests and other branches)"
+    required: false
+    default: "true"
   engine:
     description: "The engine's URL"
     required: false
@@ -70,11 +78,15 @@ runs:
       env:
         LEVEL: ${{ inputs.level }}
         STACKS: ${{ inputs.stacks }}
+        PROBLEMS: ${{ inputs.problems }}
+        REPORT: ${{ inputs.report }}
         ENGINE: ${{ inputs.engine }}
       run: |
-        args=(codebank check --json reneplane-report.json --report "$ENGINE")
+        args=(codebank check --json reneplane-report.json)
+        [ "$REPORT" != false ] && args+=(--report "$ENGINE")
         [ "$LEVEL" = quick ] && args+=(--quick)
         [ -n "$STACKS" ] && args+=(--stack "$STACKS")
+        [ -n "$PROBLEMS" ] && args+=(--problem "$PROBLEMS")
         node "$RENEPLANE_CLI" "${args[@]}"
 
     - name: Compile and upload the release

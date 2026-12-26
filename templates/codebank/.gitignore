@@ -10,3 +10,5 @@ obj/
 *.log
 .env
 reneplane-report.json
+# Generated from shared/seed/seed.json (reneplane-local codebank seed); learner trees get their own
+stacks/*/db/seed*.sql

@@ -14,7 +14,8 @@ const { gitFor } = await import('../src/codebank/repo.js');
 const { loadCodebank } = await import('../src/codebank/spec.js');
 const { project } = await import('../src/codebank/project.js');
 const { mapPatchPaths, matchesAny } = await import('../src/codebank/patch.js');
-const { seedSql, parseSeed } = await import('../src/codebank/seed.js');
+const { seedSql, parseSeed, seedAfterOf } = await import('../src/codebank/seed.js');
+const { migrationFiles } = await import('../src/codebank/adapters.js');
 const { tarGz } = await import('../src/util/tar.js');
 
 const roots: string[] = [];
@@ -45,7 +46,7 @@ function fixtureCodebank(): string {
     'stacks/postgres/.reneplane/workspace.yaml':
       'version: 1\nname: demo\nbranch: main\ndatabase:\n  engine: postgres\n  name: demo\n  schema: schema.sql\n  seed: seed.sql\nservices: {}\ntest:\n  - name: The result\n    layer: database\n    sql: { answer: answer.sql, expected: expected.json }\n',
     'problems/DEMO-1/problem.yaml':
-      'id: DEMO-1\nslug: demo-1-orders\nkind: sql\ntype: bug\ntitle: Orders are counted twice\ndifficulty: easy\nbranch: demo/orders\nstacks:\n  postgres: { allow: [answer.sql] }\nfiles:\n  answer.sql: "{stack}/answer.sql"\n  expected.json: example-output.json\nhidden: hidden/datasets.mjs\nsql: { columns: [month, orders] }\nhistory:\n  head: { message: Monthly orders report, author: "Dee Author <dee@example.com>", date: "2026-10-01T10:00:00+05:30" }\n',
+      'id: DEMO-1\nslug: demo-1-orders\nkind: sql\ntype: bug\ntitle: Orders are counted twice\ndifficulty: beginner\nlayers: [database]\nbranch: demo/orders\nstacks:\n  postgres: { allow: [answer.sql] }\nfiles:\n  answer.sql: "{stack}/answer.sql"\n  expected.json: example-output.json\nhidden: hidden/datasets.mjs\nsql: { columns: [month, orders] }\nhistory:\n  head: { message: Monthly orders report, author: "Dee Author <dee@example.com>", date: "2026-10-01T10:00:00+05:30" }\n',
     'problems/DEMO-1/brief.md': '# Orders are counted twice\n',
     'problems/DEMO-1/example-output.json': '{"rows": [["2026-08", 1]]}\n',
     'problems/DEMO-1/hidden/datasets.mjs': "export const datasets = [{ id: 'empty', name: 'No orders', category: 'Edge cases', seed: '' }];\n",
@@ -115,7 +116,10 @@ describe('projecting learner trees', () => {
   });
 });
 
-describe('compiling', () => {
+// Compiling and the template codebank build git repositories: seconds each, more with git on Windows
+const SLOW = { timeout: 60_000 };
+
+describe('compiling', SLOW, () => {
   it('gives the same bundles for the same commit, with the answer only in the grader bundle', async () => {
     const root = fixtureCodebank();
     const codebank = loadCodebank(root);
@@ -164,6 +168,31 @@ describe('seed generation', () => {
   it('refuses rows that don’t match their columns', () => {
     const bad = parseSeed(JSON.stringify({ tables: [{ name: 't', columns: ['a', 'b'], rows: [[1]] }] }), 'seed.json');
     expect(() => seedSql(bad, 'postgres')).toThrow(/row 1: 1 values for 2 columns/);
+  });
+
+  it('names the migrations it comes after in its second line, for the visible tests', () => {
+    const sql = seedSql(seed, 'postgres', undefined, ['0001_create.py', '0002_more.py']);
+    expect(sql.split('\n').slice(0, 2)).toEqual(['-- Development data, generated from shared/seed/seed.json. Edit that file, not this one.', '-- reneplane-seed-after: 0001_create.py, 0002_more.py']);
+    expect(seedAfterOf(sql)).toEqual(['0001_create.py', '0002_more.py']);
+    // An empty list: the seed comes before every migration; no line: the tests keep the old order
+    expect(seedAfterOf(seedSql(seed, 'postgres', undefined, []))).toEqual([]);
+    expect(seedAfterOf(seedSql(seed, 'postgres'))).toBeNull();
+    expect(seedAfterOf('INSERT INTO t VALUES (1);\n-- reneplane-seed-after: 0001.py\n')).toBeNull();
+  });
+
+  it('finds a stack’s migrations in its migrations folder only', () => {
+    const tree = mkdtempSync(join(tmpdir(), 'reneplane-migrations-'));
+    roots.push(tree);
+    write(tree, {
+      'backend/alembic/versions/0002_more.py': '',
+      'backend/alembic/versions/0001_create.py': '',
+      'backend/alembic/versions/README': '',
+      'backend/app/main.py': '',
+    });
+    expect(migrationFiles('python', tree)).toEqual(['0001_create.py', '0002_more.py']);
+    expect(migrationFiles('python', join(tree, 'nowhere'))).toEqual([]);
+    // Stacks without a migrations folder in adapters.ts: no list (their tests keep the old order)
+    expect(migrationFiles('node', tree)).toBeUndefined();
   });
 });
 
@@ -218,7 +247,7 @@ describe('bundles', () => {
   });
 });
 
-describe('codebank init', () => {
+describe('codebank init', SLOW, () => {
   // The templates are the starting point an author gets; the full check of all four runs in CI
   // (.github/workflows/templates.yml). Here: the files fit together and pass the structure check.
   it('creates a codebank from the chosen templates that passes the structure check', async () => {

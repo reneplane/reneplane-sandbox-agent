@@ -61,7 +61,11 @@ async function call<T>(target: EngineTarget, token: string, method: string, path
   }
 }
 
-export async function sendReport(target: EngineTarget, report: CheckReport, name?: string): Promise<{ codebank: string; status: string }> {
+/**
+ * `ref` (refs/heads/<branch>) and the commit matter only to a local engine (`wrangler dev`, --dev-token):
+ * from CI the engine takes them from the GitHub OIDC token and ignores these.
+ */
+export async function sendReport(target: EngineTarget, report: CheckReport, name?: string, ref?: string): Promise<{ codebank: string; status: string }> {
   const token = await credential(target);
   return call(target, token, 'POST', '/ci/reports', {
     codebank: report.codebank,
@@ -70,6 +74,7 @@ export async function sendReport(target: EngineTarget, report: CheckReport, name
     level: report.level,
     summary: report.summary,
     results: report.results.map(({ id, title, status, detail }) => ({ id, title, status, ...(detail ? { detail: detail.slice(0, 1000) } : {}) })),
+    ...(ref ? { ref, sha: report.commit } : {}),
   });
 }
 

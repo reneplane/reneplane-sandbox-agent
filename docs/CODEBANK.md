@@ -1,14 +1,14 @@
 # Codebanks
 
-A codebank is one private repository per product. Its `main` branch is the healthy, finished product in every stack it supports. Each problem takes something away from `main`:
+A codebank is one private repository per product. Its `main` branch is the healthy base product in every stack it supports. Each ticket lives on its own branch, `<type>/<ID>`, which adds to `main` and is never merged into it:
 
-- a **bug** brings a bug back
-- a **feature** removes a feature
-- a **hotfix** adds a production-style bug
+- a **feature** (`feature/LIB-1`) adds a feature
+- a **bug** (`bug/LIB-2`) puts a bug in, then fixes it
+- a **hotfix** (`hotfix/LIB-7`) puts a production-style bug in, then fixes it
 
-Learners get the starter; `main` is the reference.
+Learners get the starter: `main` merged with the branch, minus the ticket's fix. The answer keeps the fix. Older codebanks keep problems on `main` instead ([Problems on main](#problems-on-main)).
 
-Codebanks live in the `reneplane` GitHub organisation, named `codebank-<id>`. Locally they sit in `C:deveneplanecodebanks`. `reneplane-local codebank check` enforces everything on this page.
+Codebanks live in the `reneplane` GitHub organisation, named `codebank-<id>`. Locally they sit in a `codebanks/` folder next to the service repositories: the layout that `--codebanks ../codebanks` (README) and the engine README's commands expect. `reneplane-local codebank check` enforces everything on this page.
 
 **Starting one.** Run `reneplane-local codebank new` and answer its questions: the product's name, the folder, the frontend, and one or more backend + database pairs (only combinations in `src/codebank/stacks.ts`; `reneplane-local codebank stacks` lists them). It copies the Notes template (`templates/` in this repository): a tiny notes list with pinning, on each stack you pick, and an example problem (NOTE-1). Then it makes the first commit, offers to run the full check, and offers to create the private GitHub repository. The template passes `codebank check` from its first commit (CI proves it on every change to the templates). Replace Notes with your product and keep the structure. Every question has a flag for unattended runs (`--name`, `--stack`, `--check`, `--github`, `--yes`); `codebank init` is the bare template copy without git, check or GitHub. Stacks with templates: `node-postgres`, `python-postgres`, `java-mysql`, `dotnet-sqlserver`; others follow [ADDING-A-STACK.md](ADDING-A-STACK.md), then get an entry in `src/codebank/stacks.ts`.
 
@@ -23,11 +23,11 @@ codebank-shopkart/
 │   ├── .reneplane/workspace.yaml     how Reneplane Local runs it on a learner's computer
 │   ├── .reneplane/grade.yaml         how the grader builds and runs it (never shipped to learners)
 │   └── backend/ db/ README.md …
-├── problems/<ID>/
+├── problems/<ID>/                    on the ticket's own branch (on main only for problems on main)
 │   ├── problem.yaml                  the problem: title, type, branch, allowed files, hidden suite
 │   ├── brief.md                      the ticket the learner reads
 │   ├── hidden/behaviours.mjs         hidden black-box checks (never shipped to learners)
-│   └── <stack-id>/break.patch        only for bugs that never existed in the history
+│   └── <stack-id>/break.patch        a problem on main whose bug never existed in the history
 ├── history/<stack-id>/*.patch        the git log learners see (git format-patch series)
 └── .github/workflows/reneplane.yml   checks on push and PR, compiles on release tags
 ```
@@ -56,6 +56,8 @@ stacks:
     template:                    # SQL Server only: the pool can't run migration tools
       run: dotnet tool restore && dotnet ef migrations script --idempotent --project ShopKart.Api --output "{{out}}"
       cwd: backend
+    layers:                      # optional: learner paths whose layer the check would guess wrong
+      database: [backend/ShopKart.Api/Data/**]
 mounts: { frontend: shared/frontend }
 seed: shared/seed/seed.json
 ```
@@ -82,15 +84,18 @@ seed: shared/seed/seed.json
 ### problem.yaml
 
 ```yaml
-id: SHOP-142
+id: SHOP-142                       # on a ticket branch: the ID in its name
 slug: shop-142-cancel-restock      # the platform's mission id
 kind: app                          # app | sql
-type: bug                          # bug | feature | hotfix
+type: bug                          # bug | feature | hotfix; on a ticket branch: the type in its name
 title: Cancelled orders never restore stock
-difficulty: medium                 # easy | medium | hard
+difficulty: intermediate           # beginner | intermediate | advanced (easy, medium, hard are refused)
+layers: [backend, database]        # frontend | backend | database: `codebank check` works it out from the fix
+priority: P1                       # optional: P0-P3 (default: hotfix P0, bug P1, feature P2)
+estimateMinutes: 60                # optional (default: beginner 30, intermediate 60, advanced 120)
 skills: [Transactions, SQL migrations]
 brief: brief.md
-branch: bug/142a                   # the learner's branch
+branch: bug/SHOP-142               # the learner's branch; on a ticket branch: that branch's name
 preview: /orders/1042              # where the preview opens
 minAgentVersion: 0.3.0
 history:
@@ -105,26 +110,69 @@ hidden: hidden/behaviours.mjs
 # sql: { columns: [month, orders, …], orderMatters: true }
 ```
 
-### One problem is one commit
+### One ticket is one branch
 
-1. Build the healthy product on `main`.
-2. Make the commit that *adds* the feature (or fixes the bug) one squashed commit. It holds the code, the migration, the frontend change and the visible tests' fixes.
-3. Put the trailers in the last paragraph of its message:
+The branch is named `<type>/<ID>`: `feature/LIB-1`, `bug/LIB-2` or `hotfix/LIB-7`. One branch per ID. Its commits are marked by trailers, the last paragraph of the message:
 
+| Commit | Trailer | What it holds |
+|---|---|---|
+| The bug (bug and hotfix only) | none | the code that puts the bug in; learners start with it |
+| The tests | `Reneplane-Tests: <ID>` | the visible tests that should fail, and `problems/<ID>/` |
+| The fix | `Reneplane-Problem: <ID>` | the code, migration and frontend change; one or more commits, after the tests |
+
+Merge commits carry no trailer. A commit never carries both trailers. Other commits on the branch are fine: learners get them in the starter and the answer.
+
+```sh
+git switch -c hotfix/LIB-7 main
+git commit -am "Lend without locking the copy row"                # the bug, unmarked
+reneplane-local problem new                                       # problems/LIB-7/ from the branch's name
+git add problems/LIB-7 backend/test/loans.test.ts
+git commit -m "LIB-7: visible tests" --trailer "Reneplane-Tests: LIB-7"
+git commit -am "Lock the copy row before lending" --trailer "Reneplane-Problem: LIB-7"
+reneplane-local codebank check --problem LIB-7
 ```
-fix(orders): cancelling restores stock and records cancelled_at
 
-Reneplane-Problem: SHOP-142
-Reneplane-Type: bug
+**`problem new`** runs on the ticket branch and reads the ID and type from its name. It writes `problems/<ID>/problem.yaml` (id, type and branch filled in; it asks for the title and difficulty, or takes `--title` and `--difficulty`; every stack with a default allow list), `brief.md` (Steps to reproduce, Expected, Actual, Acceptance criteria) and a `hidden/behaviours.mjs` to fill in. It runs no git command and refuses any other branch or an existing folder.
+
+**The branch name decides.** On `hotfix/LIB-7`, problem.yaml has `id: LIB-7`, `type: hotfix` and `branch: hotfix/LIB-7`, so the learner's branch is the author's. When a value is missing or different, `check` asks to write it (comments kept) and fails if you say no; in CI it fails. To reclassify a ticket, rename the branch (`git branch -m bug/LIB-2 hotfix/LIB-2`), run `check` on it, accept, and commit. The same goes for `layers`, which `check` works out from the files the fix changes (`--yes` accepts every change without asking).
+
+**How the starter is built.** The answer is `main` merged with the branch (`git merge-tree`), so a later fix on `main` reaches every ticket. The starter is the answer with the ticket's fix commits taken back, newest first. A fix can't change `shared/seed/seed.json` yet: change it on `main`, or in the bug or tests commit, and keep its rows loadable on the starter's schema (none for a table or NOT NULL column the fix adds).
+
+**Where the seed goes.** Everywhere a database is built for a ticket, it's the starting code's migrations, then the seed, then newer migrations (the learner's) on top of that data: on the learner's computer, in the grader, and in the visible tests. Only the agent knows which migrations are the starting code's (a ticket's fix adds some a learner writes again), so the generated seed names them in its second line:
+
+```sql
+-- Development data, generated from shared/seed/seed.json. Edit that file, not this one.
+-- reneplane-seed-after: 0001_create_library.py
 ```
 
-**How the starter is built.** The starter is `main` with that commit taken back, but only the part that lands in each stack's tree.
+A learner tree gets its starter's list on both the starter and the answer side, so the seed is the same file in both and never in the reference patch. The stack's test setup reads the line (python-postgres: `backend/tests/database.py`, used by `conftest.py`). A seed without the line keeps the old order (every migration, then the seed). Stacks with a migrations folder in `src/codebank/adapters.ts` get the line: python-postgres today; the other templates still seed after every migration (`bugs.md`).
 
-**Where the visible tests go.** The visible tests that should fail on the starter must not be in that commit: they belong on `main` before it.
+**When something gets in the way.** If the branch conflicts with `main`, or a later commit changes the fix's lines, `check` says which: merge `main` into the branch and resolve it there.
 
-**When a later commit gets in the way.** If a later commit touches the same lines, the revert stops applying and `check` names that commit. For bugs that never existed in the history, write `problems/<ID>/<stack>/break.patch` instead (it is applied forward to `main`).
+**Never into `main`.** A ticket's trailer commits or `problems/<ID>/` on `main` fail the check, and CI refuses a pull request from a ticket branch into `main`.
 
-**Merging.** Squash-merge pull requests and keep the trailers in the squashed message. Run `reneplane-local problem new <ID> --from-commit <sha>` to start the problem.yaml.
+**What the check reads.** Tickets are read from their branches as committed (local branches first, then `origin`'s), as CI builds the release. On a ticket branch, `main` is checked as committed too, and uncommitted changes get a warning: right after `problem new`, after editing the fix, or after `check` wrote into problem.yaml. Commit what `check` writes as a plain commit with no trailer (`git commit -m "LIB-7: problem.yaml" problems/LIB-7/problem.yaml`); a `Reneplane-Tests` commit after the fix fails.
+
+**Branches it leaves out.** Every branch under `feature/`, `bug/` and `hotfix/` is read, locally and on `origin`, not only those `problem new` ran on. One whose name isn't `<type>/<ID>` (a scratch copy such as `feature/LIB-7-try2`, a typo such as `feature/LIB7`, a teammate's `origin/hotfix/fix-login`) is left out with a warning, so a ticket with a mistyped branch never drops out of a release unnoticed. Rename it (`git branch -m`), delete it, or leave it.
+
+### Tickets that build on other tickets
+
+Branch from a finished ticket (`git switch -c feature/LIB-4 feature/LIB-3`), or merge one in (`git merge feature/LIB-3`, or `git pull origin feature/LIB-3`). Nobody writes the dependency down: every other ID in a trailer in `git log main..<branch>` is one, so LIB-4's starter holds LIB-3's finished code. The release stores all of them (`needs`); the Missions card shows the direct ones ("Builds on LIB-3"). Branch names never say what a ticket builds on.
+
+| `check` finds | Result |
+|---|---|
+| A trailer naming an ID with no branch and no problem on `main` (a typo) | fails |
+| Two tickets that contain each other's commits | fails |
+| Another ticket's tests without its fix | allowed (it still builds on that ticket): those tests may fail on this ticket's starter, but its own fix must make them pass on the reference (the full check runs them) |
+| An older copy of another ticket (it got commits since) | warns: merge it again for the latest |
+| Another ticket's fix without its commits (a squash merge, a copy) | warns: merge it normally |
+
+### Problems on main
+
+Codebanks from before ticket branches keep `problems/<ID>/` on `main`, and still work:
+
+- **One squashed commit** on `main` carrying `Reneplane-Problem: <ID>`. The starter is `main` with that commit taken back, only the part that lands in each stack's tree. The visible tests belong on `main` before it. If a later commit touches the same lines, the revert stops applying and `check` names that commit.
+- **`problems/<ID>/<stack>/break.patch`** for a bug that never existed in the history: applied forward to `main` (the Notes template's NOTE-1 does this).
 
 ### Hidden checks
 
@@ -135,6 +183,8 @@ Reneplane-Type: bug
 - SQL problems export `datasets` instead.
 
 The grader runs them when a release is compiled: the starter must fail and the reference must pass. Publish stays blocked until both do.
+
+`codebank check` (full level) runs them the same way before you tag: with `--grader <reneplane-grader folder>` (or `RENEPLANE_GRADER`), it calls the grader's own runner, `grade/run.mjs --local`, on each problem and stack it compiles, once on the starter and once with the reference. It needs Docker and `npm ci --prefix grade` in the grader checkout; without them the result is skipped and says why. Codebank CI has no grader checkout, so there they are skipped and release verification runs them.
 
 ### The learner's history
 
@@ -159,19 +209,23 @@ The grader runs them when a release is compiled: the starter must fail and the r
 reneplane-local codebank new                     # menus: stacks, template, first commit, check, GitHub repository
 reneplane-local codebank new my-product --name "My Product" --stack node-postgres,python-postgres --check --no-github   # the same, unattended
 reneplane-local codebank stacks                  # the stacks a codebank can use
-reneplane-local codebank check --quick          # structure only (seconds)
+reneplane-local codebank check --quick          # structure only (seconds), tickets and what they build on
 reneplane-local codebank check                  # + every stack boots, + every problem's starter and reference
 reneplane-local codebank check --stack java-mysql --problem SHOP-142 --keep   # one pair, keep the work folder
-reneplane-local codebank compile --out dist --release v2026.11.1             # bundles + release.json
-reneplane-local problem new SHOP-143 --from-commit 1a2b3c4
+reneplane-local codebank check --yes            # write what the branch names and fixes say into problem.yaml
+reneplane-local codebank check --grader ../reneplane-grader   # + the hidden tests, with the grader's runner (Docker)
+reneplane-local codebank seed                   # stacks/<stack>/db/seed.sql in the working tree, for Docker or the tests on the raw checkout (not committed)
+reneplane-local codebank compile --out dist --release v2026.11.1             # bundles + release.json (main and every ticket branch)
+reneplane-local problem new --title "Lend the last copy once" --difficulty intermediate   # on hotfix/LIB-7
 ```
 
 ## How it reaches learners
 
-1. **Push:** CI runs `check --quick`. The first report from a repository shows it in the admin portal as *Detected*; an admin clicks Connect.
-2. **Pull request:** CI runs the full check on the stacks the PR changes.
-3. **Tag `v*`:**
-   - CI runs the full check and `compile`, and uploads the bundles to the engine.
+1. **Push to `main`:** CI runs `check --quick`. The first report from a repository shows it in the admin portal as *Detected*; an admin clicks Connect. Only `main` and release tags set the codebank's health (ready / not ready).
+2. **Push to a ticket branch:** CI runs the full check of that ticket and reports it as that ticket's row in the admin portal's Tickets list. One broken ticket never marks the codebank not ready.
+3. **Pull request:** CI runs the full check on the stacks the PR changes; it isn't reported. A pull request from a ticket branch into `main` fails.
+4. **Tag `v*`** (on `main`'s latest commit):
+   - CI runs the full check and `compile` (every ticket branch included), and uploads the bundles to the engine.
    - The engine creates a Draft per problem.
    - The grader verifies each variant: the starter fails the hidden checks, and the reference passes them.
-4. **Publish in admin.** Learners mid-attempt stay on the version they started.
+5. **Publish in admin.** Learners mid-attempt stay on the version they started.

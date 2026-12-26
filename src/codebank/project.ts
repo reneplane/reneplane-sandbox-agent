@@ -2,8 +2,9 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFile
 import { dirname, join } from 'node:path';
 import { parseDocument } from 'yaml';
 import type { Git } from '../mission/git.js';
+import { migrationFiles } from './adapters.js';
 import { mapPatchPaths, splitPatch } from './patch.js';
-import { commitDiff, laterCommitsTouching, listFiles, problemCommits } from './repo.js';
+import { commitDiff, laterCommitsTouching, listFiles, problemCommits, type TreeSource } from './repo.js';
 import { parseSeed, seedSql } from './seed.js';
 import type { LoadedCodebank, LoadedProblem } from './spec.js';
 
@@ -15,8 +16,11 @@ import type { LoadedCodebank, LoadedProblem } from './spec.js';
  *   problems/<ID>/<file>       → <learner path> (a problem's own files, e.g. answer.sql)
  *   shared/seed/seed.json      → <stack seed>  (generated SQL for the stack's engine)
  *
- * The reference side is `main` as it is. The starter side is `main` with the problem's commit taken
- * back (only the parts that land in this tree), or with the problem's hand-written break.patch.
+ * A problem on main: the reference side is `main` as it is; the starter side is `main` with the
+ * problem's commit taken back (only the parts that land in this tree), or with its break.patch.
+ *
+ * A ticket on its own branch (tickets.ts) brings both trees as `source`: the answer (main merged with
+ * the branch) and the starter (the answer with the ticket's fix commits taken back).
  */
 
 export type Side = 'main' | 'starter' | 'reference';
@@ -25,6 +29,11 @@ export interface Projection {
   dir: string;
   /** Learner paths of executable files (mvnw): git needs telling on Windows */
   executables: string[];
+  /**
+   * The migrations the seed names as the starting code's (its reneplane-seed-after line); undefined
+   * when the stack's adapter declares no migrations folder. Pass a starter's to its answer.
+   */
+  migrations?: string[];
 }
 
 export class ProjectionError extends Error {}
@@ -49,19 +58,26 @@ export function learnerPath(codebank: LoadedCodebank, stack: string, path: strin
   return null;
 }
 
-export async function project(git: Git, codebank: LoadedCodebank, stack: string, dest: string, options: { problem?: LoadedProblem; side?: Side } = {}): Promise<Projection> {
-  const { problem, side = 'main' } = options;
+/**
+ * `source`: the tree to copy instead of the working tree (a ticket's answer or starter, or `main` when a
+ * ticket branch is checked out). `seedAfter`: the migrations the seed comes after; by default this
+ * tree's own. A reference or answer gets its starter's, so the seed is the same file on both sides
+ * (it stays out of the reference patch) and names what the learner starts with.
+ */
+export async function project(git: Git, codebank: LoadedCodebank, stack: string, dest: string, options: { problem?: LoadedProblem; side?: Side; source?: TreeSource; seedAfter?: string[] } = {}): Promise<Projection> {
+  const { problem, side = 'main', source } = options;
   const stackSpec = codebank.spec.stacks[stack];
   if (!stackSpec) throw new ProjectionError(`No stack ${stack} in codebank.yaml`);
   mkdirSync(dest, { recursive: true });
+  const root = source?.root ?? codebank.root;
 
   const executables: string[] = [];
-  for (const file of await listFiles(git)) {
+  for (const file of source?.files ?? (await listFiles(git))) {
     const target = learnerPath(codebank, stack, file.path, problem);
     if (target === null) continue;
     const to = join(dest, ...target.split('/'));
     mkdirSync(dirname(to), { recursive: true });
-    copyFileSync(join(codebank.root, ...file.path.split('/')), to);
+    copyFileSync(join(root, ...file.path.split('/')), to);
     if (file.executable) {
       executables.push(target);
       if (process.platform !== 'win32') chmodSync(to, 0o755);
@@ -73,16 +89,20 @@ export async function project(git: Git, codebank: LoadedCodebank, stack: string,
     }
   }
 
+  // A ticket's starter is already its own tree (source); a problem on main is broken here
+  if (problem && side === 'starter' && !problem.ticket) await breakTree(git, codebank, stack, problem, dest);
+
+  // After breaking: the starter's own migrations are the ones its seed comes after
+  const migrations = options.seedAfter ?? migrationFiles(stackSpec.adapter, dest);
   if (codebank.spec.seed && stackSpec.seed) {
-    const seed = parseSeed(readFileSync(join(codebank.root, ...codebank.spec.seed.split('/')), 'utf8'), codebank.spec.seed);
+    const seed = parseSeed(readFileSync(join(root, ...codebank.spec.seed.split('/')), 'utf8'), codebank.spec.seed);
     const target = join(dest, ...stackSpec.seed.split('/'));
     mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, seedSql(seed, stackSpec.engine));
+    writeFileSync(target, seedSql(seed, stackSpec.engine, undefined, migrations));
   }
 
-  if (problem && side === 'starter') await breakTree(git, codebank, stack, problem, dest);
   if (problem) applyProblemSettings(dest, problem);
-  return { dir: dest, executables: executables.sort() };
+  return { dir: dest, executables: executables.sort(), migrations };
 }
 
 /** Turn `main` into the starter: undo the problem's commit (this tree's part of it), or apply break.patch */
@@ -119,7 +139,8 @@ async function breakTree(git: Git, codebank: LoadedCodebank, stack: string, prob
   }
 }
 
-async function applyIn(git: Git, dir: string, patch: string, reverse: boolean, failure: string): Promise<void> {
+/** `git apply` in a folder outside any repository; throws ProjectionError with `failure` (or git's message) */
+export async function applyIn(git: Git, dir: string, patch: string, reverse: boolean, failure: string): Promise<void> {
   try {
     // Outside any repository on purpose: the ceiling stops git from finding one above the temp folder
     await git.run(['apply', '--binary', '--whitespace=nowarn', ...(reverse ? ['-R'] : []), '-'], { cwd: dir, input: patch, env: { GIT_CEILING_DIRECTORIES: dirname(dir) } });

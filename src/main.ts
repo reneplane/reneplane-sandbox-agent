@@ -34,8 +34,8 @@ import { formatBytes } from './util/disk.js';
  *   clean [--all] [--force]   free disk: caches, old runtimes, closed sessions (--all: packs too;
  *                      --force: sessions still waiting to be saved, kept as patches in legacy/)
  *   update             download the latest version now (it also updates itself)
- *   codebank new|check|compile|init|stacks     authoring tools (see src/codebank/cli.ts)
- *   problem new <ID> --from-commit <sha>
+ *   codebank new|check|compile|upload|seed|init|stacks     authoring tools (see src/codebank/cli.ts)
+ *   problem new [--title "…"] [--difficulty …]   on a ticket branch: start problems/<ID>/
  *   config set <key> <value>
  *   uninstall [--all]  remove start-at-login and the agent (--all: also runtimes and missions)
  *

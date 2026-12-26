@@ -1,5 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { matchesAny } from './patch.js';
 import type { Adapter } from './spec.js';
 
 /**
@@ -23,6 +24,13 @@ export interface StackAdapter {
   rules: StackRule[];
   /** Source files where hard-coded connection details are looked for */
   sources: RegExp;
+  /**
+   * Where the stack keeps its migrations (a learner-path glob). The generated seed names the starting
+   * code's migrations, so the visible tests can load the seed where the learner's computer and the
+   * grader do: after those, before any newer one. None: the seed carries no list (tests keep the
+   * order they have).
+   */
+  migrations?: string;
 }
 
 const HARDCODED_URL = /(postgres(ql)?|mysql|jdbc:[a-z]+|mongodb):\/\/[^\s'"`{}$]*@?(localhost|127\.0\.0\.1)[:/]\d+/i;
@@ -51,6 +59,7 @@ export const ADAPTERS: Record<Adapter, StackAdapter> = {
       { rule: 'locked dependencies', anyOf: ['backend/uv.lock', 'uv.lock'] },
     ],
     sources: /\.py$/,
+    migrations: 'backend/alembic/versions/*.py',
   },
   'java-maven': {
     rules: [
@@ -81,6 +90,29 @@ export const ADAPTERS: Record<Adapter, StackAdapter> = {
   },
   sql: { rules: [], sources: /\.sql$/ },
 };
+
+/**
+ * The file names of the migrations in a tree laid out like a learner's (a learner tree, or a
+ * codebank's stacks/<stack>/), sorted; undefined when the adapter declares no migrations folder
+ */
+export function migrationFiles(adapter: Adapter, tree: string): string[] | undefined {
+  const glob = ADAPTERS[adapter].migrations;
+  if (!glob) return undefined;
+  // Only the folder before the first wildcard is read, not the whole tree (node_modules, .venv)
+  const folder = glob.slice(0, glob.search(/[*?[]/)).replace(/\/[^/]*$/, '');
+  const names: string[] = [];
+  const visit = (relative: string) => {
+    const dir = join(tree, ...relative.split('/'));
+    if (!existsSync(dir)) return;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = `${relative}/${entry.name}`;
+      if (entry.isDirectory()) visit(path);
+      else if (matchesAny(path, [glob])) names.push(entry.name);
+    }
+  };
+  visit(folder);
+  return names.sort();
+}
 
 /** Check a stack's learner tree against its adapter's rules; returns problems found */
 export function checkRules(adapter: Adapter, tree: string, findFiles: (pattern: RegExp) => string[]): string[] {
