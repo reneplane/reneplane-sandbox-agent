@@ -190,6 +190,8 @@ export const Methods = {
   'db.schema': Empty,
   'db.reset': Empty,
   'db.migrate': Empty,
+  /** Stacks whose tool writes the migration (EF Core): returns the path of the file it made */
+  'db.addMigration': z.object({ name: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,79}$/) }),
   run: Empty,
   'services.list': Empty,
   http: z.object({

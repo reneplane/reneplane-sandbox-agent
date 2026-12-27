@@ -1,4 +1,5 @@
-// Applies new files in db/migrations, in order, each in its own transaction.
+// Applies new files in db/migrations in the order of their numbers (9_x.sql before 10_x.sql), each
+// in its own transaction.
 // Applied files are recorded in schema_migrations, so each runs once.
 //
 //   npm run migrate            (uses DATABASE_URL)
@@ -9,7 +10,8 @@ import pg from 'pg';
 
 const MIGRATIONS = new URL('../../db/migrations/', import.meta.url);
 
-export async function migrate(connectionString, { log = console.log } = {}) {
+/** `only`: just these files (the tests load the seed between the starting migrations and newer ones) */
+export async function migrate(connectionString, { log = console.log, only } = {}) {
   const client = new pg.Client({ connectionString });
   await client.connect();
   try {
@@ -18,8 +20,8 @@ export async function migrate(connectionString, { log = console.log } = {}) {
     );
     const done = new Set((await client.query('SELECT version FROM schema_migrations')).rows.map((row) => row.version));
     const files = readdirSync(MIGRATIONS)
-      .filter((file) => /^\d+_.+\.sql$/.test(file))
-      .sort();
+      .filter((file) => /^\d+_.+\.sql$/.test(file) && (!only || only.includes(file)))
+      .sort((a, b) => parseInt(a, 10) - parseInt(b, 10) || (a < b ? -1 : 1));
     const applied = [];
     for (const file of files) {
       if (done.has(file)) continue;

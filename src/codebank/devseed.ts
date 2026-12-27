@@ -1,8 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { Git } from '../mission/git.js';
-import { ADAPTERS, migrationFiles } from './adapters.js';
-import { matchesAny } from './patch.js';
+import { isMigration, migrationFiles } from './adapters.js';
 import { parseSeed, seedSql } from './seed.js';
 import type { LoadedCodebank } from './spec.js';
 import { currentBranch, parseTicketBranch, scanBranches, trailerCommits } from './tickets.js';
@@ -39,9 +38,8 @@ export async function writeDevSeeds(codebank: LoadedCodebank, git: Git, stacks?:
     if (!spec) throw new Error(`No stack ${stack} in codebank.yaml`);
     if (!spec.seed) continue;
     const tree = join(codebank.root, 'stacks', stack);
-    const glob = ADAPTERS[spec.adapter].migrations;
     const prefix = `stacks/${stack}/`;
-    const learners = glob ? fixAdded.filter((path) => path.startsWith(prefix) && matchesAny(path.slice(prefix.length), [glob])).map((path) => basename(path)) : [];
+    const learners = fixAdded.filter((path) => path.startsWith(prefix) && isMigration(spec.adapter, path.slice(prefix.length))).map((path) => basename(path));
     const after = migrationFiles(spec.adapter, tree)?.filter((name) => !learners.includes(name));
     const file = join(tree, ...spec.seed.split('/'));
     mkdirSync(dirname(file), { recursive: true });

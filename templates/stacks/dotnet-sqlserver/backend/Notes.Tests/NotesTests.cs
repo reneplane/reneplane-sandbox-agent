@@ -1,7 +1,6 @@
 using System.Net;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Notes.Api.Data;
 using Xunit;
@@ -19,7 +18,7 @@ public class NotesFactory : WebApplicationFactory<Program>
 
 /// <summary>
 /// Visible tests. Run them with `dotnet test` or the Run button. Submitting also runs hidden tests.
-/// Before every test the database gets every migration (yours too) and the seed rows again.
+/// Before every test the database gets the starting migrations, the seed rows, then your migrations.
 /// </summary>
 public class NotesTests(NotesFactory factory) : IClassFixture<NotesFactory>, IAsyncLifetime
 {
@@ -28,10 +27,7 @@ public class NotesTests(NotesFactory factory) : IClassFixture<NotesFactory>, IAs
     public async Task InitializeAsync()
     {
         using var scope = factory.Services.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<NotesDb>();
-        await db.Database.MigrateAsync();
-        await db.Database.ExecuteSqlRawAsync("DELETE FROM notes;");
-        await db.Database.ExecuteSqlRawAsync(await File.ReadAllTextAsync(FindRepoFile("db/seed.sqlserver.sql")));
+        await TestDatabase.RebuildAsync(scope.ServiceProvider.GetRequiredService<NotesDb>());
     }
 
     public Task DisposeAsync() => Task.CompletedTask;
@@ -76,15 +72,5 @@ public class NotesTests(NotesFactory factory) : IClassFixture<NotesFactory>, IAs
         var response = await client.GetAsync("/api/notes");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         return JsonSerializer.Deserialize<List<JsonElement>>(await response.Content.ReadAsStringAsync())!;
-    }
-
-    private static string FindRepoFile(string relative)
-    {
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
-        {
-            var candidate = Path.Combine(dir.FullName, relative);
-            if (File.Exists(candidate)) return candidate;
-        }
-        throw new FileNotFoundException(relative);
     }
 }

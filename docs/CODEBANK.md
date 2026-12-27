@@ -145,7 +145,7 @@ reneplane-local codebank check --problem LIB-7
 -- reneplane-seed-after: 0001_create_library.py
 ```
 
-A learner tree gets its starter's list on both the starter and the answer side, so the seed is the same file in both and never in the reference patch. The stack's test setup reads the line (python-postgres: `backend/tests/database.py`, used by `conftest.py`). A seed without the line keeps the old order (every migration, then the seed). Stacks with a migrations folder in `src/codebank/adapters.ts` get the line: python-postgres today; the other templates still seed after every migration (`bugs.md`).
+A learner tree gets its starter's list on both the starter and the answer side, so the seed is the same file in both and never in the reference patch. Every stack's test setup reads the line (python `backend/tests/database.py`, node `backend/test/helpers.ts`, java `TestDatabase.java`, dotnet `TestDatabase.cs`). A seed without the line keeps the old order (every migration, then the seed). Migrations run in the order of their numbers, and new ones must keep it: see [MIGRATIONS.md](MIGRATIONS.md).
 
 **When something gets in the way.** If the branch conflicts with `main`, or a later commit changes the fix's lines, `check` says which: merge `main` into the branch and resolve it there.
 
@@ -180,6 +180,11 @@ Codebanks from before ticket branches keep `problems/<ID>/` on `main`, and still
 
 - The same suite serves every stack.
 - It must be plain ESM with no imports: it runs inside the grader's judge container.
+- `t`, the judge's harness (`reneplane-grader/grade/judge/app.mjs`):
+    - the API: `get(path)`, `post(path, body?)`, `put(path, body?)`, `patch(path, body?)`, `delete(path)`, `request(method, path, body?)`. Each returns `{ status, body }` (`body` parsed when it's JSON), or `{ status: 0, error }` when the backend doesn't answer. A body is sent as JSON.
+    - the database: `db.query(sql, { name })` with `:name` parameters; `engine` says which; `column(table, column)` gives a column's `data_type` and `is_nullable`, or null.
+    - the page: `open(path)` returns a Playwright page at the site's `path`, `page()` a blank one.
+    - the verdict: `check(ok, message)` and `fail(message)`; the message is what the learner reads.
 - SQL problems export `datasets` instead.
 
 The grader runs them when a release is compiled: the starter must fail and the reference must pass. Publish stays blocked until both do.

@@ -2,6 +2,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isMap, parseDocument, type Document } from 'yaml';
+import { migrationAt, migrationIssues } from '../migrations.js';
 import { Mission } from '../mission/mission.js';
 import { BundleSource } from '../mission/source.js';
 import { parseWorkspace } from '../mission/workspace.js';
@@ -223,6 +224,8 @@ async function structure(context: CompileContext, options: CheckOptions, stacks:
       const tree = await project(git, codebank, stack, join(context.work, 'structure', stack), { source: context.base });
       const treeFiles = walk(tree.dir);
       const issues = checkRules(spec.adapter, tree.dir, (pattern) => treeFiles.filter((path) => pattern.test(path)));
+      const migrationSources = treeFiles.filter((path) => migrationAt(path) || /\/Migrations\/[^/]+\.Designer\.cs$/.test(path));
+      issues.push(...migrationIssues(Object.fromEntries(migrationSources.map((path) => [path, readFileSync(join(tree.dir, path), 'utf8')]))));
       const workspaceFile = join(tree.dir, '.reneplane', 'workspace.yaml');
       if (!existsSync(workspaceFile)) issues.push('.reneplane/workspace.yaml is missing');
       else {

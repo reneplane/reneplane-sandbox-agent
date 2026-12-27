@@ -105,7 +105,8 @@ const HIDDEN = (id: string, title: string) => `/**
  * Black-box: each one calls the learner's running API or reads the database. They run in order on one
  * database. Plain ESM with no imports: this file runs inside the grader's judge container.
  *
- * \`t\` is the judge's harness: get(path), post(path), db.query(sql), engine, check(ok, message), fail(message).
+ * \`t\` is the judge's harness: get(path), post(path, body?), put/patch(path, body?), delete(path), request(method, path, body?),
+ * db.query(sql, params), engine, column(table, column), open(path) for a page on the site, check(ok, message), fail(message).
  */
 
 export const behaviours = [

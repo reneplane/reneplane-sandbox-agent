@@ -6,10 +6,13 @@ Which migrations are the starting code's is written by Reneplane into seed.sql's
 migrations that a learner writes again. Without that line (an older seed), every migration runs
 first, then the seed.
 
-The visible tests call build() before each test (conftest.py). To build the database at
-DATABASE_URL the same way (an empty one, e.g. in a Docker setup):
+The visible tests call build() before each test (conftest.py). To prepare the database at
+DATABASE_URL the same way (e.g. in a Docker setup):
 
     uv run python -m tests.database
+
+An empty database gets everything; one built before gets only newer migrations, as a learner's
+database does when they add one.
 """
 
 import os
@@ -18,7 +21,7 @@ from pathlib import Path
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine, create_engine, inspect
 
 BACKEND = Path(__file__).resolve().parents[1]
 SEED_FILE = BACKEND.parent / "db" / "seed.sql"
@@ -78,9 +81,13 @@ if __name__ == "__main__":
     url = os.environ["DATABASE_URL"]
     engine = create_engine(url)
     try:
-        build(url, engine)
+        if inspect(engine).has_table("alembic_version"):
+            command.upgrade(alembic_config(url), "head")
+            print("Database already built: applied any newer migration, kept its data")
+        else:
+            build(url, engine)
+            names = starting_migrations(SEED_FILE.read_text(encoding="utf-8"))
+            where = "every migration" if names is None else ", ".join(names) or "no migration (it came first)"
+            print(f"Database ready: {SEED_FILE.name} loaded after {where}, then the rest")
     finally:
         engine.dispose()
-    names = starting_migrations(SEED_FILE.read_text(encoding="utf-8"))
-    where = "every migration" if names is None else ", ".join(names) or "no migration (it came first)"
-    print(f"Database ready: {SEED_FILE.name} loaded after {where}, then the rest")

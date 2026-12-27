@@ -15,8 +15,6 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.core.io.FileSystemResource;
-import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.test.web.servlet.MockMvc;
 
 /** Visible tests. Run them with ./mvnw test or the Run button. Submitting also runs hidden tests. */
@@ -27,12 +25,10 @@ class NotesTest {
   @Autowired Flyway flyway;
   @Autowired DataSource dataSource;
 
-  /** A fresh database before each test: every migration (yours too), then the seed */
+  /** A fresh database before each test: the starting migrations, the seed, then yours */
   @BeforeEach
   void freshDatabase() {
-    flyway.clean();
-    flyway.migrate();
-    new ResourceDatabasePopulator(new FileSystemResource("../db/seed.mysql.sql")).execute(dataSource);
+    TestDatabase.rebuild(flyway, dataSource);
   }
 
   @Test

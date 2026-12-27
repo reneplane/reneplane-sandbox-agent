@@ -191,8 +191,21 @@ describe('seed generation', () => {
     });
     expect(migrationFiles('python', tree)).toEqual(['0001_create.py', '0002_more.py']);
     expect(migrationFiles('python', join(tree, 'nowhere'))).toEqual([]);
-    // Stacks without a migrations folder in adapters.ts: no list (their tests keep the old order)
-    expect(migrationFiles('node', tree)).toBeUndefined();
+    write(tree, {
+      'db/migrations/002_more.sql': '',
+      'db/migrations/001_create.sql': '',
+      'backend/src/main/resources/db/migration/V10__later.sql': '',
+      'backend/src/main/resources/db/migration/V2__more.sql': '',
+      'backend/Notes.Api/Data/Migrations/20261120065754_InitialCreate.cs': '',
+      'backend/Notes.Api/Data/Migrations/20261120065754_InitialCreate.Designer.cs': '',
+      'backend/Notes.Api/Data/Migrations/NotesDbModelSnapshot.cs': '',
+    });
+    expect(migrationFiles('node', tree)).toEqual(['001_create.sql', '002_more.sql']);
+    // By number, not as text
+    expect(migrationFiles('java-maven', tree)).toEqual(['V2__more.sql', 'V10__later.sql']);
+    expect(migrationFiles('dotnet', tree)).toEqual(['20261120065754_InitialCreate.cs']);
+    // SQL problems have no migrations: no list
+    expect(migrationFiles('sql', tree)).toBeUndefined();
   });
 });
 
