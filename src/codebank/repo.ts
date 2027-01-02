@@ -1,5 +1,5 @@
-import { existsSync, lstatSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, lstatSync, readdirSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
 import { agentGit, type Git } from '../mission/git.js';
 
 /**
@@ -39,6 +39,22 @@ export async function listFiles(git: Git): Promise<CodebankFile[]> {
   return files.sort((a, b) => (a.path < b.path ? -1 : 1));
 }
 
+/** Every file under a folder, as forward-slash relative paths */
+export function walk(root: string): string[] {
+  const out: string[] = [];
+  const visit = (dir: string) => {
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name);
+      const stat = lstatSync(path);
+      if (stat.isSymbolicLink()) continue;
+      if (stat.isDirectory()) visit(path);
+      else out.push(relative(root, path).split(sep).join('/'));
+    }
+  };
+  if (existsSync(root)) visit(root);
+  return out.sort();
+}
+
 /** Symlinks, submodules and anything else that isn't a plain file, as tracked by git */
 export async function unusualEntries(git: Git): Promise<string[]> {
   const staged = await git.run(['ls-files', '-z', '-s']);
@@ -49,26 +65,29 @@ export async function unusualEntries(git: Git): Promise<string[]> {
     .map((entry) => entry.split('\t')[1]!);
 }
 
+/**
+ * A tree to project from instead of the working tree: a ticket's answer or starter, or `main` when a
+ * ticket branch is checked out. `root` holds the files; `files` lists them as git would.
+ */
+export interface TreeSource {
+  root: string;
+  files: CodebankFile[];
+}
+
 export interface ProblemCommit {
   sha: string;
   subject: string;
-  type: string | null;
 }
 
-/** Commits on HEAD carrying `Reneplane-Problem: <id>` (there must be exactly one per problem) */
+/** Commits on HEAD carrying `Reneplane-Problem: <id>`: a problem on main has exactly one */
 export async function problemCommits(git: Git, problemId: string): Promise<ProblemCommit[]> {
-  const out = await git.run([
-    'log',
-    '-z',
-    '--format=%H%x1f%s%x1f%(trailers:key=Reneplane-Problem,valueonly,separator=%x2C)%x1f%(trailers:key=Reneplane-Type,valueonly,separator=%x2C)',
-    'HEAD',
-  ]);
+  const out = await git.run(['log', '-z', '--format=%H%x1f%s%x1f%(trailers:key=Reneplane-Problem,valueonly,separator=%x2C)', 'HEAD']);
   return out
     .split('\0')
     .filter(Boolean)
     .map((record) => record.replace(/^\n/, '').split('\x1f'))
     .filter(([, , problems = '']) => problems.split(',').map((value) => value.trim()).includes(problemId))
-    .map(([sha = '', subject = '', , type = '']) => ({ sha, subject, type: type.trim() || null }));
+    .map(([sha = '', subject = '']) => ({ sha, subject }));
 }
 
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';

@@ -57,7 +57,7 @@ npm test
 RENEPLANE_HOME=~/.reneplane-dev npm run dev -- --codebanks ../codebanks   # accepts http://localhost:5175 too
 ```
 
-`--codebanks <dir>` clones `reneplane/codebank-x` from `<dir>/codebank-x` instead of GitHub (the codebanks live in `reneplane_project/codebanks/`).
+`--codebanks <dir>` clones `reneplane/codebank-x` from `<dir>/codebank-x` instead of GitHub (the command above expects them in a `codebanks/` folder next to this repository).
 `npm run pin-runtimes` re-pins runtime downloads (URLs and SHA-256) after a version change.
 
 The wire protocol is in `src/protocol.ts`; the workspace mirrors it in `src/contracts/agent.ts`.

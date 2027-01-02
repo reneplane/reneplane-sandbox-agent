@@ -31,6 +31,10 @@ const TemplateRecipe = z.union([
   z.object({ files: z.array(RelPath).min(1) }),
 ]);
 
+/** Where a change lands; the Missions card shows it */
+export const Layer = z.enum(['frontend', 'backend', 'database']);
+export type Layer = z.infer<typeof Layer>;
+
 export const StackSpec = z.object({
   adapter: Adapter,
   /** "Node · Express · PostgreSQL" */
@@ -40,6 +44,11 @@ export const StackSpec = z.object({
   seed: RelPath.optional(),
   /** SQL Server stacks: how the pool's template is made (migrations as SQL, then the seed) */
   template: TemplateRecipe.optional(),
+  /**
+   * Learner-path globs that decide a fix's layers when the defaults guess wrong (defaults: under a
+   * mount = frontend; SQL files and migration folders = database; the rest = backend)
+   */
+  layers: z.partialRecord(Layer, z.array(Glob).min(1)).optional(),
 });
 export type StackSpec = z.infer<typeof StackSpec>;
 
@@ -72,14 +81,39 @@ export const ProblemStack = z.object({
   expectFailing: z.array(z.string()).optional(),
 });
 
+/** A problem's ID, which is also the ID in its ticket branch's name (hotfix/SHOP-142) */
+export const PROBLEM_ID = /^[A-Z][A-Z0-9]{1,9}-\d{1,5}$/;
+
+/** The words before beginner | intermediate | advanced, refused with the new word in the message */
+const OLD_DIFFICULTY: Record<string, string> = { easy: 'beginner', medium: 'intermediate', hard: 'advanced' };
+export const Difficulty = z.enum(['beginner', 'intermediate', 'advanced'], {
+  error: (issue) => {
+    const renamed = typeof issue.input === 'string' ? OLD_DIFFICULTY[issue.input] : undefined;
+    return renamed ? `"${String(issue.input)}" is now "${renamed}" (beginner | intermediate | advanced)` : 'beginner | intermediate | advanced';
+  },
+});
+export type Difficulty = z.infer<typeof Difficulty>;
+
+export const TicketType = z.enum(['bug', 'feature', 'hotfix']);
+export type TicketType = z.infer<typeof TicketType>;
+
+/** The Missions card's priority; without one, a ticket's type decides it */
+export const Priority = z.enum(['P0', 'P1', 'P2', 'P3']);
+export type Priority = z.infer<typeof Priority>;
+
 export const ProblemSpec = z.object({
-  id: z.string().regex(/^[A-Z][A-Z0-9]{1,9}-\d{1,5}$/, 'like SHOP-142'),
+  id: z.string().regex(PROBLEM_ID, 'like SHOP-142'),
   /** The platform's mission id: shop-142-cancel-restock */
   slug: z.string().regex(/^[a-z0-9][a-z0-9-]{2,80}$/),
   kind: z.enum(['app', 'sql']),
-  type: z.enum(['bug', 'feature', 'hotfix']),
+  type: TicketType,
   title: z.string().min(5).max(120),
-  difficulty: z.enum(['easy', 'medium', 'hard']),
+  difficulty: Difficulty,
+  /** Where the fix lands: `codebank check` works it out from the fix and asks before writing it */
+  layers: z.array(Layer).min(1).optional(),
+  priority: Priority.optional(),
+  /** How long the ticket takes; without one, its difficulty decides it */
+  estimateMinutes: z.number().int().min(5).max(24 * 60).optional(),
   skills: z.array(z.string().min(1).max(40)).max(12).default([]),
   /** The ticket the learner reads (markdown, in the problem folder) */
   brief: RelPath.default('brief.md'),
@@ -151,10 +185,23 @@ function check<T>(schema: z.ZodType<T>, value: unknown, file: string): T {
   throw new SpecError(file, `${issue.path.join('.') || '(top)'}: ${issue.message}`);
 }
 
+/** Where a ticket on its own branch was read from (src/codebank/tickets.ts) */
+export interface TicketRef {
+  /** hotfix/LIB-7 */
+  branch: string;
+  type: TicketType;
+  id: string;
+  /** The ref it was read from: refs/heads/hotfix/LIB-7, or origin's copy when there's no local one */
+  ref: string;
+  sha: string;
+}
+
 export interface LoadedProblem {
   spec: ProblemSpec;
   /** problems/<ID> */
   dir: string;
+  /** Set for a ticket on its own branch; unset for a problem on main (break.patch or one trailer commit) */
+  ticket?: TicketRef;
 }
 
 export interface LoadedCodebank {
@@ -163,19 +210,43 @@ export interface LoadedCodebank {
   problems: LoadedProblem[];
 }
 
-export function loadCodebank(root: string): LoadedCodebank {
-  const spec = check(CodebankSpec, readYaml(root, 'codebank.yaml'), 'codebank.yaml');
+export function loadCodebankSpec(root: string): CodebankSpec {
+  return check(CodebankSpec, readYaml(root, 'codebank.yaml'), 'codebank.yaml');
+}
+
+/** The rules a problem.yaml meets beyond its schema; throws SpecError */
+export function checkProblem(problem: ProblemSpec, file: string, folder: string, spec: CodebankSpec): void {
+  if (problem.id !== folder) throw new SpecError(file, `id ${problem.id} must match its folder (${folder})`);
+  for (const stack of Object.keys(problem.stacks)) {
+    if (!spec.stacks[stack]) throw new SpecError(file, `stacks.${stack}: no such stack in codebank.yaml`);
+  }
+  if (problem.kind === 'sql' && !problem.sql) throw new SpecError(file, 'a SQL problem needs sql.columns');
+}
+
+/** A problem.yaml's text against the schema; throws SpecError */
+export function parseProblem<T>(schema: z.ZodType<T>, text: string, file: string): T {
+  let value: unknown;
+  try {
+    value = parse(text);
+  } catch (error) {
+    throw new SpecError(file, `not valid YAML (${(error as Error).message.split('\n')[0]})`);
+  }
+  return check(schema, value, file);
+}
+
+/**
+ * codebank.yaml and the problems in the working tree. `skip` leaves out problem folders that belong to
+ * a ticket branch: those are read from their branch (tickets.ts), even when that branch is checked out.
+ */
+export function loadCodebank(root: string, options: { skip?: (folder: string) => boolean } = {}): LoadedCodebank {
+  const spec = loadCodebankSpec(root);
   const problems: LoadedProblem[] = [];
   const problemsDir = join(root, 'problems');
   for (const name of existsSync(problemsDir) ? readdirSync(problemsDir).sort() : []) {
     const file = `problems/${name}/problem.yaml`;
-    if (!existsSync(join(root, file))) continue;
+    if (options.skip?.(name) || !existsSync(join(root, file))) continue;
     const problem = check(ProblemSpec, readYaml(root, file), file);
-    if (problem.id !== name) throw new SpecError(file, `id ${problem.id} must match its folder (${name})`);
-    for (const stack of Object.keys(problem.stacks)) {
-      if (!spec.stacks[stack]) throw new SpecError(file, `stacks.${stack}: no such stack in codebank.yaml`);
-    }
-    if (problem.kind === 'sql' && !problem.sql) throw new SpecError(file, 'a SQL problem needs sql.columns');
+    checkProblem(problem, file, name, spec);
     problems.push({ spec: problem, dir: `problems/${name}` });
   }
   return { root, spec, problems };

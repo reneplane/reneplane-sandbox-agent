@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
 import { loadConfig, PATHS } from '../config.js';
 import { DockerMssql, RemoteMssql } from '../db/mssql.js';
 import { LocalMysql } from '../db/mysql.js';
 import { LocalPostgres } from '../db/postgres.js';
 import type { DatabaseConnection, DatabaseProvider } from '../db/types.js';
 import { createLogger } from '../log.js';
+import { migrationIssues, migrationsIn } from '../migrations.js';
 import {
   AgentError,
   type AgentEvent,
@@ -568,6 +569,10 @@ export class Mission {
     const migrate = this.workspace!.migrate;
     // SQL practice problems have no migrations: the answer is a query
     if (!migrate) return [];
+    // The learner's files, not the starter's: those were checked with the codebank
+    const files = this.requireFiles();
+    const issues = migrationIssues(await files.snapshot(), Object.keys(await files.original(this.source.baseRef)));
+    if (issues.length) throw new AgentError('failed', `The migrations can't run in the order of their numbers:\n${issues.join('\n')}`);
     const result = await runCommand(shellCommand(render(migrate.run, this.vars())), {
       cwd: join(this.repoDir, migrate.cwd),
       env: this.env(),
@@ -580,6 +585,49 @@ export class Mission {
     const applied = [...new Set([...result.output.join('\n').matchAll(pattern)].map((match) => match[1] ?? match[0]))];
     applied.forEach((name) => this.log({ source: 'database', level: 'info', message: `migration applied: ${name}` }));
     return applied;
+  }
+
+  /**
+   * A new EF Core migration: `dotnet ef` writes it from the changed model, then it gets the last
+   * migration's number + 1 instead of the time (a starter's number can be later than this computer's
+   * clock). Returns its path. Other stacks' migrations are plain files the workspace writes itself.
+   */
+  async addMigration(name: string): Promise<string> {
+    this.requireBooted();
+    const files = this.requireFiles();
+    const existing = migrationsIn(Object.keys(await files.snapshot())).filter((migration) => migration.kind === 'ef');
+    const last = existing.at(-1);
+    if (!last?.number || !this.workspace!.migrate) throw new AgentError('failed', 'This mission has no EF Core migrations to add to');
+    // The project the migrations belong to: the nearest folder above them with a .csproj
+    let project = dirname(last.folder);
+    while (project !== '.' && !readdirSync(join(this.repoDir, project)).some((file) => file.endsWith('.csproj'))) project = dirname(project);
+    const cwd = join(this.repoDir, this.workspace!.migrate.cwd);
+    const result = await runCommand(`dotnet ef migrations add ${name} --project "${relative(cwd, join(this.repoDir, project)) || '.'}"`, {
+      cwd,
+      env: this.env(),
+      onLine: (line) => this.log({ source: 'database', level: 'info', message: line }),
+      timeoutMs: 10 * 60_000,
+    });
+    if (result.code !== 0) throw new AgentError('failed', `The migration wasn't created:\n${result.output.slice(-12).join('\n')}`);
+
+    const known = new Set(existing.map(({ path }) => path));
+    const after = await files.snapshot();
+    const made = migrationsIn(Object.keys(after)).find((migration) => migration.kind === 'ef' && !known.has(migration.path));
+    if (!made) throw new AgentError('failed', 'dotnet ef reported success but wrote no migration');
+    const oldId = made.name.slice(0, -'.cs'.length);
+    const newId = `${last.number + 1}_${name}`;
+    for (const suffix of ['.cs', '.Designer.cs']) {
+      const from = `${made.folder}/${oldId}${suffix}`;
+      const content = after[from];
+      if (content === undefined) continue;
+      const to = `${made.folder}/${newId}${suffix}`;
+      if (from !== to) this.removeFile(from);
+      this.writeFile(to, content.replaceAll(oldId, newId));
+      // write() doesn't echo to the IDE that asked for a write; this one didn't
+      if (from !== to) this.emit('fs.change', { path: from, content: null });
+      this.emit('fs.change', { path: to, content: content.replaceAll(oldId, newId) });
+    }
+    return `${made.folder}/${newId}.cs`;
   }
 
   /**

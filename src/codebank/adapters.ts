@@ -1,5 +1,7 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { migrationAt, migrationsIn } from '../migrations.js';
+import { matchesAny } from './patch.js';
 import type { Adapter } from './spec.js';
 
 /**
@@ -23,6 +25,13 @@ export interface StackAdapter {
   rules: StackRule[];
   /** Source files where hard-coded connection details are looked for */
   sources: RegExp;
+  /**
+   * Where the stack keeps its migrations (a learner-path glob). The generated seed names the starting
+   * code's migrations, so the visible tests can load the seed where the learner's computer and the
+   * grader do: after those, before any newer one. None: the seed carries no list (tests keep the
+   * order they have).
+   */
+  migrations?: string;
 }
 
 const HARDCODED_URL = /(postgres(ql)?|mysql|jdbc:[a-z]+|mongodb):\/\/[^\s'"`{}$]*@?(localhost|127\.0\.0\.1)[:/]\d+/i;
@@ -44,6 +53,7 @@ export const ADAPTERS: Record<Adapter, StackAdapter> = {
       { rule: 'locked dependencies', anyOf: ['package-lock.json', 'backend/package-lock.json'] },
     ],
     sources: /\.(ts|js|mjs|cjs)$/,
+    migrations: 'db/migrations/*.sql',
   },
   python: {
     rules: [
@@ -51,6 +61,7 @@ export const ADAPTERS: Record<Adapter, StackAdapter> = {
       { rule: 'locked dependencies', anyOf: ['backend/uv.lock', 'uv.lock'] },
     ],
     sources: /\.py$/,
+    migrations: 'backend/alembic/versions/*.py',
   },
   'java-maven': {
     rules: [
@@ -58,6 +69,7 @@ export const ADAPTERS: Record<Adapter, StackAdapter> = {
       { rule: 'Maven wrapper', anyOf: ['backend/mvnw', 'mvnw'] },
     ],
     sources: /\.(java|kt|properties|ya?ml)$/,
+    migrations: 'backend/src/main/resources/db/migration/*.sql',
   },
   dotnet: {
     rules: [
@@ -78,9 +90,42 @@ export const ADAPTERS: Record<Adapter, StackAdapter> = {
       { rule: 'locked dependencies (RestorePackagesWithLockFile)', anyOf: [], find: /(^|\/)packages\.lock\.json$/ },
     ],
     sources: /\.(cs|json)$/,
+    migrations: 'backend/**/Migrations/*.cs',
   },
   sql: { rules: [], sources: /\.sql$/ },
 };
+
+const BUILD_FOLDERS = new Set(['node_modules', '.venv', '__pycache__', 'bin', 'obj', 'target', '.reneplane-out']);
+
+/** Is this learner path one of the stack's migrations? (Not EF Core's designer and snapshot files.) */
+export function isMigration(adapter: Adapter, path: string): boolean {
+  const glob = ADAPTERS[adapter].migrations;
+  return Boolean(glob && matchesAny(path, [glob]) && migrationAt(path));
+}
+
+/**
+ * The file names of the migrations in a tree laid out like a learner's (a learner tree, or a
+ * codebank's stacks/<stack>/), in the order they run; undefined when the adapter declares no migrations folder
+ */
+export function migrationFiles(adapter: Adapter, tree: string): string[] | undefined {
+  const glob = ADAPTERS[adapter].migrations;
+  if (!glob) return undefined;
+  // Only the folder before the first wildcard is read, and never build output or dependencies
+  const folder = glob.slice(0, glob.search(/[*?[]/)).replace(/\/[^/]*$/, '');
+  const paths: string[] = [];
+  const visit = (relative: string) => {
+    const dir = join(tree, ...relative.split('/'));
+    if (!existsSync(dir)) return;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = `${relative}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (!BUILD_FOLDERS.has(entry.name)) visit(path);
+      } else if (isMigration(adapter, path)) paths.push(path);
+    }
+  };
+  visit(folder);
+  return migrationsIn(paths).map(({ name }) => name);
+}
 
 /** Check a stack's learner tree against its adapter's rules; returns problems found */
 export function checkRules(adapter: Adapter, tree: string, findFiles: (pattern: RegExp) => string[]): string[] {

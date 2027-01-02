@@ -44,9 +44,19 @@ function literal(value: Value, engine: DatabaseEngine): string {
   return `DATEADD(${unit}, -${amount}, SYSDATETIMEOFFSET())`;
 }
 
-/** The seed as SQL for one engine. `header` becomes the first comment line. */
-export function seedSql(seed: SeedFile, engine: DatabaseEngine, header = 'Development data, generated from shared/seed/seed.json. Edit that file, not this one.'): string {
-  const out: string[] = [`-- ${header}`, ''];
+/**
+ * The second comment line of a generated seed: the starting code's migrations, by file name. The
+ * learner's computer and the grader build the database as those migrations, then the seed, then any
+ * newer migration (the learner's); the visible tests read this line to do the same.
+ */
+export const SEED_AFTER = 'reneplane-seed-after';
+
+/**
+ * The seed as SQL for one engine. `header` becomes the first comment line; `after`, when given, the
+ * SEED_AFTER line under it (an empty list: the seed comes before every migration).
+ */
+export function seedSql(seed: SeedFile, engine: DatabaseEngine, header = 'Development data, generated from shared/seed/seed.json. Edit that file, not this one.', after?: string[]): string {
+  const out: string[] = [`-- ${header}`, ...(after ? [`-- ${SEED_AFTER}: ${after.join(', ')}`.trimEnd()] : []), ''];
   for (const table of seed.tables) {
     if (table.sql[engine]) {
       out.push(table.sql[engine].trim(), '');
@@ -68,6 +78,19 @@ export function seedSql(seed: SeedFile, engine: DatabaseEngine, header = 'Develo
     out.push('');
   }
   return `${out.join('\n').trimEnd()}\n`;
+}
+
+/** The migrations a generated seed comes after (its SEED_AFTER line), or null when it has none */
+export function seedAfterOf(sql: string): string[] | null {
+  for (const line of sql.split('\n')) {
+    const text = line.trim();
+    if (!text) continue;
+    // Only the comment lines at the top count
+    if (!text.startsWith('--')) return null;
+    const match = new RegExp(`^--\\s*${SEED_AFTER}:(.*)$`).exec(text);
+    if (match) return match[1]!.split(',').map((name) => name.trim()).filter(Boolean);
+  }
+  return null;
 }
 
 export function parseSeed(text: string, file: string): SeedFile {

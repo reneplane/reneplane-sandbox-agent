@@ -1,18 +1,21 @@
-# NOTE-1, an example problem to copy. This bug never existed in the codebank's history, so each stack
-# describes its starter with <stack>/break.patch (applied forward to main). A real problem is usually one
-# squashed commit with the trailers "Reneplane-Problem: NOTE-1" and "Reneplane-Type: bug" instead
-# (docs/CODEBANK.md in reneplane-sandbox-agent).
+# NOTE-1, an example problem. It lives on main and each stack describes its starter with
+# <stack>/break.patch (applied forward to main), because this bug never existed in the history. A real
+# ticket lives on its own branch instead (bug/LIB-2, feature/LIB-1, hotfix/LIB-7): its tests and its fix
+# are commits marked "Reneplane-Tests: <ID>" and "Reneplane-Problem: <ID>", and reneplane-local
+# problem new starts its problem.yaml (docs/CODEBANK.md in reneplane-sandbox-agent).
 id: NOTE-1
 slug: note-1-pinned-notes
 kind: app
 type: bug
 title: Pinned notes don't stay on top
-difficulty: easy
+difficulty: beginner
+layers:
+  - backend
 skills:
   - SQL ORDER BY
   - API contracts
 brief: brief.md
-branch: bug/note-1
+branch: bug/NOTE-1
 preview: /
 minAgentVersion: 0.3.0
 stacks:

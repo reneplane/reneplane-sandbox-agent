@@ -2,14 +2,15 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stringify } from 'yaml';
-import { problemCommits } from './repo.js';
+import type { Prompter } from './new.js';
 import { gitFor } from './repo.js';
-import { loadCodebank } from './spec.js';
+import { Difficulty, loadCodebankSpec, type Adapter } from './spec.js';
+import { currentBranch, parseTicketBranch } from './tickets.js';
 
 /**
  * Starting points. `codebank init` copies a minimal healthy product per stack (a small "Notes" app with
  * one example problem) from templates/, so a new codebank passes `codebank check` from its first
- * commit and an author only replaces the product. `problem new` writes a problem.yaml for a commit.
+ * commit and an author only replaces the product. `problem new` starts a ticket on its branch.
  */
 
 /** templates/ next to the bundled agent (release zip) or at the repo root (running from source) */
@@ -64,35 +65,125 @@ export function initCodebank(target: string, name: string, stacks: string[]): vo
   }
 }
 
-export async function newProblem(root: string, id: string, sha: string): Promise<string> {
-  const codebank = loadCodebank(root);
-  const git = await gitFor(root);
-  const commits = await problemCommits(git, id);
-  const full = (await git.run(['rev-parse', sha])).trim();
-  if (!commits.some((commit) => commit.sha === full)) {
-    throw new Error(`Commit ${sha} has no "Reneplane-Problem: ${id}" trailer. Add it to the squashed commit's message (last paragraph) and try again.`);
+/** What a learner may change, by stack kind, until the author narrows it in problem.yaml */
+const DEFAULT_ALLOW: Record<Adapter, string[]> = {
+  node: ['backend/src/**', 'backend/test/**', 'db/migrations/*.sql', 'frontend/src/**'],
+  python: ['backend/app/**', 'backend/alembic/versions/*.py', 'backend/tests/**', 'frontend/src/**'],
+  'java-maven': ['backend/src/main/java/**', 'backend/src/main/resources/db/migration/*.sql', 'backend/src/test/**', 'frontend/src/**'],
+  dotnet: ['backend/**/*.cs', 'frontend/src/**'],
+  sql: ['answer.sql'],
+};
+
+export interface NewProblemOptions {
+  root: string;
+  /** Optional: when given, it must be the branch's ID */
+  id?: string;
+  title?: string;
+  difficulty?: string;
+}
+
+const BRIEF = (title: string) => `# ${title}
+
+<!-- What the learner reads: the ticket, as a teammate would write it. -->
+
+## Steps to reproduce
+
+1.
+
+## Expected
+
+## Actual
+
+## Acceptance criteria
+
+- [ ]
+`;
+
+const HIDDEN = (id: string, title: string) => `/**
+ * ${id} "${title}": the hidden checks, the same for every stack.
+ *
+ * Black-box: each one calls the learner's running API or reads the database. They run in order on one
+ * database. Plain ESM with no imports: this file runs inside the grader's judge container.
+ *
+ * \`t\` is the judge's harness: get(path), post(path, body?), put/patch(path, body?), delete(path), request(method, path, body?),
+ * db.query(sql, params), engine, column(table, column), open(path) for a page on the site, check(ok, message), fail(message).
+ */
+
+export const behaviours = [
+  {
+    id: 'replace-me',
+    category: 'API contract',
+    layer: 'backend',
+    name: 'One thing the fix must do',
+    async run(t) {
+      t.fail('Write this check (docs/CODEBANK.md in reneplane-sandbox-agent, "Hidden checks")');
+    },
+  },
+];
+`;
+
+/**
+ * `problem new` on a ticket branch (hotfix/LIB-7): problems/<ID>/ with problem.yaml (id, type and branch
+ * from the branch name, every stack with a default allow list), brief.md and a hidden suite to fill in.
+ * It runs no git command: the author commits it with the visible tests (Reneplane-Tests: <ID>).
+ */
+export async function newProblem(options: NewProblemOptions, prompter: Prompter | null): Promise<{ dir: string; id: string; branch: string }> {
+  const spec = loadCodebankSpec(options.root);
+  const branch = await currentBranch(await gitFor(options.root));
+  const ticket = branch ? parseTicketBranch(branch) : null;
+  if (!branch || !ticket) {
+    throw new Error(
+      `problem new runs on a ticket branch named <type>/<ID> (feature/LIB-1, bug/LIB-2, hotfix/LIB-7); ${branch ? `this is ${branch}` : 'HEAD is detached'}. Start one with: git switch -c feature/<ID> main`,
+    );
   }
-  const commit = commits.find((candidate) => candidate.sha === full)!;
-  const dir = join(root, 'problems', id);
-  const file = join(dir, 'problem.yaml');
-  if (existsSync(file)) throw new Error(`${file} exists already`);
-  mkdirSync(join(dir, 'hidden'), { recursive: true });
-  const changed = (await git.run(['show', '--name-only', '--format=', full])).split('\n').filter(Boolean);
-  const stacks = Object.keys(codebank.spec.stacks).filter((stack) => changed.some((path) => path.startsWith(`stacks/${stack}/`)));
+  if (options.id && options.id !== ticket.id) throw new Error(`This is ${branch}, so the problem is ${ticket.id}, not ${options.id}`);
+  const dir = join(options.root, 'problems', ticket.id);
+  if (existsSync(dir)) throw new Error(`problems/${ticket.id}/ exists already`);
+
+  const titleProblem = (value: string) => (value.trim().length < 5 || value.trim().length > 120 ? 'Use 5 to 120 characters' : null);
+  let title = options.title?.trim();
+  if (title && titleProblem(title)) throw new Error(`--title: ${titleProblem(title)}`);
+  if (!title) {
+    if (!prompter) throw new Error(`problem new needs --title "…" when it can't ask`);
+    title = (await prompter.ask(`${ticket.id}'s title (the Missions card shows it)`, { validate: titleProblem })).trim();
+  }
+  let difficulty = options.difficulty;
+  if (difficulty) {
+    const parsed = Difficulty.safeParse(difficulty);
+    if (!parsed.success) throw new Error(`--difficulty: ${parsed.error.issues[0]!.message}`);
+  } else {
+    if (!prompter) throw new Error(`problem new needs --difficulty beginner|intermediate|advanced when it can't ask`);
+    const levels = Difficulty.options;
+    const [picked = 0] = await prompter.choose('Difficulty', levels.map((level) => ({ id: level, label: level })), false);
+    difficulty = levels[picked]!;
+  }
+
+  const words = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 60)
+    .replace(/-$/, '');
   const problem = {
-    id,
-    slug: `${id.toLowerCase()}-${commit.subject.toLowerCase().replace(/^[a-z]+(\([^)]*\))?:\s*/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40)}`,
+    id: ticket.id,
+    slug: words ? `${ticket.id.toLowerCase()}-${words}` : ticket.id.toLowerCase(),
     kind: 'app',
-    type: commit.type ?? 'bug',
-    title: commit.subject.replace(/^[a-z]+(\([^)]*\))?:\s*/, ''),
-    difficulty: 'medium',
+    type: ticket.type,
+    title,
+    difficulty,
     skills: [],
     brief: 'brief.md',
-    branch: `${commit.type === 'feature' ? 'feature' : 'bug'}/${id.toLowerCase()}`,
+    branch,
+    stacks: Object.fromEntries(Object.entries(spec.stacks).map(([id, stack]) => [id, { allow: DEFAULT_ALLOW[stack.adapter] }])),
     hidden: 'hidden/behaviours.mjs',
-    stacks: Object.fromEntries(stacks.map((stack) => [stack, { allow: ['backend/**', 'frontend/src/**'] }])),
   };
-  writeFileSync(file, `# ${id}: generated from ${full.slice(0, 7)}; review every field (docs/CODEBANK.md)\n${stringify(problem)}`);
-  writeFileSync(join(dir, 'brief.md'), `# ${problem.title}\n\nWhat the learner reads: the ticket, as a teammate would write it.\n`);
-  return file;
+  mkdirSync(join(dir, 'hidden'), { recursive: true });
+  writeFileSync(
+    join(dir, 'problem.yaml'),
+    `# ${ticket.id}, started by reneplane-local problem new on ${branch}; review every field (docs/CODEBANK.md in\n` +
+      `# reneplane-sandbox-agent). id, type and branch must match the branch; codebank check adds layers from the fix.\n${stringify(problem)}`,
+  );
+  writeFileSync(join(dir, 'brief.md'), BRIEF(title));
+  writeFileSync(join(dir, 'hidden', 'behaviours.mjs'), HIDDEN(ticket.id, title));
+  return { dir, id: ticket.id, branch };
 }

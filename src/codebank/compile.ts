@@ -12,8 +12,13 @@ import { ensureRuntime } from '../runtimes/index.js';
 import { buildEnv, runCommand, runFile } from '../util/process.js';
 import { tarGz, type TarEntry } from '../util/tar.js';
 import { buildStarterRepo, findLeaks, writeBundle } from './history.js';
+import { layersOf } from './layers.js';
 import { project, type Projection } from './project.js';
-import { loadStackGrade, type LoadedCodebank, type LoadedProblem, type StackSpec } from './spec.js';
+import { walk, type TreeSource } from './repo.js';
+import { loadStackGrade, type Difficulty, type Layer, type LoadedCodebank, type LoadedProblem, type Priority, type StackSpec, type TicketType } from './spec.js';
+import { dependencies, ticketTrees, type TicketSet } from './tickets.js';
+
+export { walk };
 import { render, shellCommand } from '../mission/workspace.js';
 
 /**
@@ -24,6 +29,9 @@ import { render, shellCommand } from '../mission/workspace.js';
  *                    workspace.yaml, template.sql (SQL Server)
  *   grader.tar.gz    manifest.json, repo.bundle, grade.yaml, hidden/ (+ hidden/index.json),
  *                    reference.patch, reference.sql (SQL problems), template.sql (SQL Server)
+ *
+ * Problems on main and tickets on their own branches (tickets.ts) compile the same way; a ticket's
+ * starter and reference come from its branch, and the release lists what it builds on (`needs`).
  */
 
 export interface FileRef {
@@ -59,6 +67,14 @@ export interface CompiledProblem {
   title: string;
   difficulty: string;
   skills: string[];
+  /** Where the fix lands (problem.yaml, or worked out from the fix when it has none) */
+  layers: Layer[];
+  priority: Priority;
+  estimateMinutes: number;
+  /** Every ticket this one builds on (its code is in this one's starter); the card shows the direct ones */
+  needs: string[];
+  /** A ticket on its own branch: the branch and the commit compiled; null for a problem on main */
+  source: { branch: string; commit: string } | null;
   brief: string;
   variants: CompiledVariant[];
 }
@@ -67,38 +83,41 @@ export interface ReleaseManifest {
   format: 1;
   codebank: string;
   name: string;
+  description: string;
   release: string;
   commit: string;
   problems: CompiledProblem[];
 }
 
 export interface CompileContext {
+  /** main's view: codebank.yaml and the problems that live on main */
   codebank: LoadedCodebank;
   git: Git;
   gitFor: (cwd: string) => Promise<Git>;
   /** Where intermediate trees and repos go (kept with --keep, for debugging) */
   work: string;
   onProgress?: (line: string) => void;
+  /** main's files when a ticket branch is checked out (otherwise the working tree is main) */
+  base?: TreeSource;
+  /** The tickets on their own branches */
+  tickets?: TicketSet;
+}
+
+/** Without a priority in problem.yaml, the type decides */
+export const DEFAULT_PRIORITY: Record<TicketType, Priority> = { hotfix: 'P0', bug: 'P1', feature: 'P2' };
+/** Without estimateMinutes in problem.yaml, the difficulty decides */
+export const DEFAULT_MINUTES: Record<Difficulty, number> = { beginner: 30, intermediate: 60, advanced: 120 };
+
+/** The trees a problem compiles from: a ticket's own answer and starter, or main (working tree or `base`) */
+export async function problemTrees(context: CompileContext, problem: LoadedProblem): Promise<{ view: LoadedCodebank; starter?: TreeSource; reference?: TreeSource }> {
+  if (!problem.ticket) return { view: context.codebank, starter: context.base, reference: context.base };
+  if (!context.tickets) throw new Error(`${problem.spec.id} is on ${problem.ticket.branch}, but the tickets weren't read`);
+  const trees = await ticketTrees(context.git, context.tickets, context.codebank, problem, context.work);
+  return { view: trees.view, starter: trees.starter, reference: trees.answer };
 }
 
 export function sha256File(path: string): string {
   return createHash('sha256').update(readFileSync(path)).digest('hex');
-}
-
-/** Every file under a folder, as forward-slash relative paths */
-export function walk(root: string): string[] {
-  const out: string[] = [];
-  const visit = (dir: string) => {
-    for (const name of readdirSync(dir)) {
-      const path = join(dir, name);
-      const stat = lstatSync(path);
-      if (stat.isSymbolicLink()) continue;
-      if (stat.isDirectory()) visit(path);
-      else out.push(relative(root, path).split(sep).join('/'));
-    }
-  };
-  if (existsSync(root)) visit(root);
-  return out.sort();
 }
 
 /** Paths that differ between two trees (added, removed or changed) */
@@ -186,14 +205,17 @@ export interface VariantWork {
 
 /** Everything one problem × stack needs; returns the files it wrote to `out` */
 export async function compileVariant(context: CompileContext, problem: LoadedProblem, stack: string, out: string, release: string): Promise<{ compiled: CompiledVariant; work: VariantWork }> {
-  const { codebank, git } = context;
+  const { git } = context;
+  const trees = await problemTrees(context, problem);
+  const codebank = trees.view;
   const stackSpec = codebank.spec.stacks[stack]!;
   const work = join(context.work, problem.spec.id, stack);
   rmSync(work, { recursive: true, force: true });
   mkdirSync(work, { recursive: true });
 
-  const starter = await project(git, codebank, stack, join(work, 'starter'), { problem, side: 'starter' });
-  const reference = await project(git, codebank, stack, join(work, 'reference'), { problem, side: 'reference' });
+  const starter = await project(git, codebank, stack, join(work, 'starter'), { problem, side: 'starter', source: trees.starter });
+  // The seed names the starter's migrations on both sides: it stays out of the reference patch
+  const reference = await project(git, codebank, stack, join(work, 'reference'), { problem, side: 'reference', source: trees.reference, seedAfter: starter.migrations });
   const changes = changedPaths(starter.dir, reference.dir);
   if (!changes.length) throw new Error(`${problem.spec.id} on ${stack}: the starter is the same as the reference`);
 
@@ -323,16 +345,22 @@ function fileRef(root: string, file: string): FileRef {
 export async function compileRelease(context: CompileContext, out: string, options: { release: string; problems?: string[]; stacks?: string[] }): Promise<ReleaseManifest> {
   const { codebank, git } = context;
   mkdirSync(out, { recursive: true });
+  const tickets = context.tickets;
+  const known = new Set([...codebank.problems.map((problem) => problem.spec.id), ...(tickets?.infos.keys() ?? [])]);
+  const needs = tickets ? await dependencies(git, tickets, known) : new Map();
   const problems: CompiledProblem[] = [];
-  for (const problem of codebank.problems) {
+  for (const problem of [...codebank.problems, ...(tickets?.problems ?? [])]) {
     if (options.problems && !options.problems.includes(problem.spec.id)) continue;
+    const failures = needs.get(problem.spec.id)?.failures ?? [];
+    if (failures.length) throw new Error(`${problem.spec.id}: ${failures.join('; ')}`);
     const variants: CompiledVariant[] = [];
     for (const stack of Object.keys(problem.spec.stacks)) {
       if (options.stacks && !options.stacks.includes(stack)) continue;
       context.onProgress?.(`compiling ${problem.spec.id} on ${stack}`);
       variants.push((await compileVariant(context, problem, stack, out, options.release)).compiled);
     }
-    const briefFile = join(codebank.root, ...problem.dir.split('/'), ...problem.spec.brief.split('/'));
+    const { view } = await problemTrees(context, problem);
+    const briefFile = join(view.root, ...problem.dir.split('/'), ...problem.spec.brief.split('/'));
     if (!existsSync(briefFile)) throw new Error(`${problem.dir}/problem.yaml: brief: ${problem.spec.brief} doesn't exist`);
     problems.push({
       id: problem.spec.id,
@@ -342,6 +370,11 @@ export async function compileRelease(context: CompileContext, out: string, optio
       title: problem.spec.title,
       difficulty: problem.spec.difficulty,
       skills: problem.spec.skills,
+      layers: problem.spec.layers ?? layersOf(view, problem.spec, Object.fromEntries(variants.map((variant) => [variant.variant, variant.referenceChanges]))),
+      priority: problem.spec.priority ?? DEFAULT_PRIORITY[problem.spec.type],
+      estimateMinutes: problem.spec.estimateMinutes ?? DEFAULT_MINUTES[problem.spec.difficulty],
+      needs: needs.get(problem.spec.id)?.needs ?? [],
+      source: problem.ticket ? { branch: problem.ticket.branch, commit: problem.ticket.sha } : null,
       brief: readFileSync(briefFile, 'utf8'),
       variants,
     });
@@ -350,6 +383,7 @@ export async function compileRelease(context: CompileContext, out: string, optio
     format: 1,
     codebank: codebank.spec.id,
     name: codebank.spec.name,
+    description: codebank.spec.description,
     release: options.release,
     commit: (await git.run(['rev-parse', 'HEAD'])).trim(),
     problems,

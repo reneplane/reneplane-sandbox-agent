@@ -287,6 +287,8 @@ class Session implements MissionClient {
         return mission.reset();
       case 'db.migrate':
         return mission.migrate();
+      case 'db.addMigration':
+        return mission.addMigration((params as { name: string }).name);
       case 'run':
         return mission.run();
       case 'services.list':

@@ -31,7 +31,8 @@ Add the adapter name to `Adapter` in `src/codebank/spec.ts`.
 ## 3. A template (a healthy starting point)
 
 Under `templates/stacks/<stack-id>/`, add the "Notes" product for the stack:
-- one table with a migration
+- one table with a migration, named so its number orders it ([MIGRATIONS.md](MIGRATIONS.md)); add the stack's migrations folder to the adapter (`migrations` in `src/codebank/adapters.ts`) and, for a new naming scheme, to the three copies of the rules
+- a visible-test setup that reads the seed's `reneplane-seed-after` line: starting migrations, seed, newer migrations
 - `GET /api/health` and `GET /api/notes`
 - one visible test that writes JUnit XML
 - `.reneplane/workspace.yaml` and `.reneplane/grade.yaml`
